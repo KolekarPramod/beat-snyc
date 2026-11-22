@@ -1,0 +1,18 @@
+from app.models.entities import (  # noqa: F401
+    AudioAnalysis,
+    EditCandidate,
+    Feedback,
+    Job,
+    JobEvent,
+    MediaFile,
+    Project,
+    RenderJob,
+    RenderOutput,
+    SystemSample,
+    Timeline,
+    TimelineVersion,
+    UploadSession,
+    User,
+    UserSession,
+    VideoAnalysis,
+)

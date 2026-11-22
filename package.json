@@ -1,0 +1,17 @@
+{
+  "name": "beat-sync-editor",
+  "private": true,
+  "version": "1.0.0",
+  "description": "AI-powered beat-synchronized video editor (LAN, multi-tester). Frontend lives in ./frontend, backend in ./backend.",
+  "scripts": {
+    "setup": "scripts/setup.sh",
+    "init": "scripts/init.sh",
+    "start": "scripts/start.sh",
+    "stop": "scripts/stop.sh",
+    "status": "scripts/status.sh",
+    "dev": "scripts/dev.sh",
+    "build": "npm --prefix frontend run build",
+    "test": "npm --prefix frontend test && cd backend && .venv/bin/pytest",
+    "test:slow": "cd backend && .venv/bin/pytest -m slow"
+  }
+}

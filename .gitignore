@@ -1,0 +1,88 @@
+# --- Runtime data (DB, uploads, renders, logs, pid files) ---------------------
+storage/
+
+# --- Secrets / local config (keep .env.example) -------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Python -------------------------------------------------------------------
+backend/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# --- Node / frontend ----------------------------------------------------------
+frontend/node_modules/
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+.vite/
+
+# --- Test footage folder (sample clips) ---------------------------------------
+beatsync/
+
+# --- Video --------------------------------------------------------------------
+*.mp4
+*.m4v
+*.mov
+*.avi
+*.mkv
+*.webm
+*.flv
+*.wmv
+*.mpg
+*.mpeg
+*.3gp
+*.mts
+*.m2ts
+*.hevc
+*.h264
+*.h265
+
+# --- Audio / music ------------------------------------------------------------
+*.mp3
+*.wav
+*.flac
+*.aac
+*.m4a
+*.ogg
+*.opus
+*.wma
+*.aiff
+*.aif
+
+# --- Images (UI assets under frontend/src and frontend/public stay tracked) ---
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+*.heic
+*.heif
+!frontend/src/**
+!frontend/public/**
+
+# --- Archives -----------------------------------------------------------------
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# --- Logs / OS / editor -------------------------------------------------------
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+*.swp

@@ -1,0 +1,286 @@
+export type Role = 'admin' | 'tester'
+
+export interface User {
+  id: string
+  username: string
+  role: Role
+  is_active: boolean
+  storage_quota_bytes: number
+  storage_used_bytes: number
+  created_at: string | null
+  last_login: string | null
+  projects?: number
+}
+
+export interface ProjectSummary {
+  videos: number
+  music: number
+  videos_analyzed: number
+  bpm: number | null
+  active_jobs: number
+}
+
+export interface Project {
+  id: string
+  name: string
+  status: string
+  settings: Record<string, unknown>
+  selected_candidate_id: string | null
+  has_thumb: boolean
+  created_at: string
+  updated_at: string
+  summary: ProjectSummary | null
+}
+
+export interface Scene {
+  index: number
+  start: number
+  end: number
+  duration: number
+  motion_mean: number
+  motion_peak: number
+  motion_curve: number[]
+  sharpness: number
+  brightness: number
+  quality: number
+  flags: { blurry: boolean; dark: boolean; shaky: boolean }
+  thumb?: string
+}
+
+export interface MediaItem {
+  id: string
+  project_id: string
+  kind: 'video' | 'audio'
+  filename: string
+  size_bytes: number
+  status: string
+  error: string | null
+  duration: number | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  codec: string | null
+  rotation: number | null
+  has_audio: boolean | null
+  has_proxy: boolean
+  has_thumb: boolean
+  has_waveform: boolean
+  sort_index: number
+  created_at: string
+  analysis?: {
+    status: string
+    error: string | null
+    summary: {
+      scene_count: number
+      motion_mean: number
+      quality_mean: number
+      usable_seconds: number
+      flags: Record<string, number>
+    } | null
+  }
+}
+
+export interface Section {
+  start: number
+  end: number
+  label: string
+  energy: number
+}
+
+export interface AudioResult {
+  duration: number
+  bpm: number
+  bpm_confidence: number
+  beats: number[]
+  beat_strength: number[]
+  downbeats: number[]
+  downbeat_phase: number
+  energy_rate: number
+  energy: number[]
+  sections: Section[]
+  bpm_override: number | null
+}
+
+export interface AudioAnalysis {
+  id: string
+  media_id: string
+  status: string
+  error: string | null
+  bpm: number | null
+  bpm_override: number | null
+  result: AudioResult
+}
+
+export type TransitionType = 'cut' | 'crossfade' | 'fade_black' | 'flash'
+
+export interface Clip {
+  id: string
+  media_id: string
+  src_in: number
+  src_out: number
+  start: number
+  duration: number
+  speed: number
+  locked: boolean
+  edited: boolean
+  transition_in: { type: TransitionType; duration: number }
+  beat_index?: number
+  scene_index?: number
+  score?: number
+}
+
+export interface TimelineDoc {
+  schema: number
+  fps: number
+  canvas: [number, number]
+  fit: 'blur' | 'pad' | 'crop'
+  preset?: string
+  duration: number
+  outro_fade: number
+  audio: { media_id: string; offset: number; gain: number; source_audio_mix: number }
+  tracks: { id: string; kind: string; clips: Clip[] }[]
+  beats?: { bpm: number; analysis_id: string }
+  metrics?: Metrics
+  generator?: Record<string, unknown>
+}
+
+export interface Metrics {
+  cuts: number
+  clips: number
+  avg_shot: number
+  min_shot: number
+  max_shot: number
+  unique_sources: number
+  source_coverage: number
+  repeated_segments: number
+  adjacent_same_source: number
+  sync_score: number
+  mean_cut_error_ms: number
+  motion_energy_corr: number | null
+  transitions: number
+  duration: number
+}
+
+export interface Candidate {
+  id: string
+  generation_id: string
+  variant: 'cinematic' | 'balanced' | 'energetic'
+  metrics: Metrics
+  preview_render_id: string | null
+  created_at: string
+  document: TimelineDoc
+}
+
+export interface Job {
+  id: string
+  project_id: string | null
+  queue: string
+  kind: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  progress: number
+  message: string
+  error: string | null
+  attempts: number
+  max_attempts: number
+  ref_id: string | null
+  created_at: number
+  started_at: number | null
+  finished_at: number | null
+  username?: string
+}
+
+export interface RenderOutputInfo {
+  id: string
+  size_bytes: number
+  probe: { width: number; height: number; codec: string; fps: number; frames: number; duration: number; has_audio: boolean }
+}
+
+export interface Render {
+  id: string
+  project_id: string
+  kind: 'final' | 'preview'
+  candidate_id: string | null
+  timeline_version_id: string | null
+  settings: { width: number; height: number; fps: number; codec: string; encoder: string; preview_quality: number; resolution: string }
+  status: string
+  progress: number
+  message: string
+  error: string | null
+  job_id: string | null
+  encoder_used: string | null
+  created_at: string
+  output: RenderOutputInfo | null
+}
+
+export interface Version {
+  id: string
+  number: number
+  source: string
+  label: string
+  created_at: string
+  clips: number
+  duration: number
+  document?: TimelineDoc
+}
+
+export interface Ratings {
+  auto_quality: number
+  beat_sync: number
+  clip_selection: number
+  transitions: number
+  overall: number
+}
+
+export interface FeedbackItem {
+  id: string
+  project_id: string
+  timeline_version_id: string | null
+  candidate_id: string | null
+  candidate_variant: string | null
+  ratings: Ratings
+  comment: string
+  created_at: string
+  username?: string
+  project_name?: string
+}
+
+export interface Preset {
+  name: string
+  label: string
+  description: string
+  beats_per_cut: Record<string, number>
+  min_shot: number
+  max_shot: number
+  speed: number
+  canvas: [number, number]
+  fit: string
+}
+
+export interface UploadSession {
+  id: string
+  project_id: string
+  kind: 'video' | 'audio'
+  filename: string
+  size: number
+  chunk_size: number
+  total_chunks: number
+  received: number[]
+  status: string
+  media_id: string | null
+  client_key: string
+}
+
+export interface WsEvent {
+  type: string
+  project_id?: string | null
+  job_id?: string
+  kind?: string
+  status?: string
+  progress?: number
+  message?: string
+  error?: string | null
+  ref_id?: string | null
+  media_id?: string
+  render_id?: string
+  [k: string]: unknown
+}

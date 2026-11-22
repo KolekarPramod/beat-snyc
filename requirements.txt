@@ -1,0 +1,19 @@
+# Backend dependencies (installed into backend/.venv by scripts/setup.sh)
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+sqlalchemy==2.0.36
+alembic==1.14.0
+pydantic==2.10.3
+pydantic-settings==2.6.1
+python-multipart==0.0.19
+bcrypt==4.2.1
+psutil==6.1.0
+numpy==1.26.4
+scipy==1.14.1
+librosa==0.10.2.post1
+soundfile==0.12.1
+opencv-python-headless==4.10.0.84
+scenedetect==0.6.4
+scikit-learn==1.5.2
+httpx==0.28.1
+pytest==8.3.4

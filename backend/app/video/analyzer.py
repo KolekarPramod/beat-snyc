@@ -7,7 +7,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from app.video.activity import clip_activity
 from app.video.metrics import sample_metrics
+from app.video.reframe import build_track
 from app.video.scenes import detect_scenes
 from app.video.segments import CURVE_RATE, build_segments
 
@@ -28,8 +30,15 @@ def analyze_video(
     scenes = detect_scenes(proxy_path, duration)
     p(0.35)
     mids = [(a + b) / 2 for a, b in scenes]
-    samples = sample_metrics(proxy_path, thumb_times=mids, progress=lambda x: p(0.35 + 0.6 * x))
+    samples = sample_metrics(proxy_path, thumb_times=mids, progress=lambda x: p(0.35 + 0.55 * x))
     segs = build_segments(scenes, samples)
+    # AI auto reframe: smoothed subject path per scene
+    subject = build_track(samples.times, samples.subjects, scenes, float(duration))
+    for seg, st in zip(segs, subject["scenes"]):
+        seg["subject"] = {k: st[k] for k in ("subject_conf", "face_ratio", "person_ratio", "x", "y")}
+    p(0.93)
+    # clip audio activity (silence removal, highlight detection)
+    activity = clip_activity(proxy_path, float(duration))
     if thumbs_dir is not None:
         thumbs_dir.mkdir(parents=True, exist_ok=True)
         for i, seg in enumerate(segs):
@@ -49,11 +58,16 @@ def analyze_video(
         "analysis_fps": round(samples.fps, 3),
         "curve_rate": CURVE_RATE,
         "scenes": segs,
+        "subject": {k: subject[k] for k in ("t", "x", "y", "summary")},
+        "audio_activity": activity,
         "summary": {
             "scene_count": len(segs),
             "motion_mean": round(sum(s["motion_mean"] * s["duration"] for s in segs) / max(1e-6, sum(s["duration"] for s in segs)), 5),
             "quality_mean": round(sum(s["quality"] for s in segs) / max(1, len(segs)), 4),
             "usable_seconds": round(usable, 3),
             "flags": {k: sum(1 for s in segs if s["flags"][k]) for k in ("blurry", "dark", "shaky")},
+            "subject_conf": subject["summary"]["subject_conf"],
+            "face_ratio": subject["summary"]["face_ratio"],
+            "silent_ratio": activity["silent_ratio"] if activity else None,
         },
     }

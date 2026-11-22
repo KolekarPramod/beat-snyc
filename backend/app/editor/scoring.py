@@ -1,7 +1,7 @@
 """Clip library, suitability scoring and source-window placement."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -28,6 +28,7 @@ class SceneRef:
     blurry: bool
     dark: bool
     shaky: bool
+    highlight_t: float | None = None  # AI highlight peak (source time) – placement target
 
     @property
     def length(self) -> float:
@@ -58,6 +59,12 @@ class Library:
     cluster: np.ndarray
     hist_sqrt: np.ndarray
     penalty_flags: np.ndarray
+    # ---- AI editing annotations (see app.editor.ai / annotate_library)
+    rank: np.ndarray | None = None  # smart clip ranking, per scene (0–1)
+    scene_score: np.ndarray | None = None  # scene usefulness (0–1)
+    highlight: np.ndarray | None = None  # best highlight score inside each scene (0–1)
+    intensity: np.ndarray | None = None  # visual intensity rank (0–1)
+    silent: dict[int, list[tuple[float, float]]] = field(default_factory=dict)  # media_idx -> silent source ranges
 
     def __len__(self) -> int:
         return len(self.scenes)
@@ -121,6 +128,19 @@ def build_library(clips: list[dict], seed: int = 0) -> Library:
     )
 
 
+def annotate_library(lib: Library, info) -> None:  # type: ignore[no-untyped-def]
+    """Attach AI scene/clip scores (``app.editor.ai.LibraryInfo``) to the vectorized library."""
+    n = len(lib.scenes)
+    lib.rank, lib.scene_score, lib.highlight, lib.intensity = (np.zeros(n) for _ in range(4))
+    for i, s in enumerate(lib.scenes):
+        si = info.scenes.get(f"{s.media_id}:{s.scene_index}")
+        lib.rank[i] = info.clip_rank.get(s.media_id, 0.5)
+        if si is not None:
+            lib.scene_score[i], lib.highlight[i], lib.intensity[i] = si.score, si.highlight, si.intensity
+            s.highlight_t = si.highlight_t
+    lib.silent = {i: info.silent.get(mid, []) for i, mid in enumerate(lib.media_ids) if info.silent.get(mid)}
+
+
 def static_scores(lib: Library, slot: Slot, preset: StylePreset) -> tuple[np.ndarray, np.ndarray]:
     """Per-scene slot score independent of edit history. Returns (score, feasible)."""
     need = slot.duration * preset.speed
@@ -139,6 +159,14 @@ def static_scores(lib: Library, slot: Slot, preset: StylePreset) -> tuple[np.nda
         + 0.6 * fit
         - lib.penalty_flags * (1.0 + preset.w_quality)
     )
+    # ---- AI editing terms (zero unless enabled)
+    if preset.w_rank > 0 and lib.rank is not None and lib.scene_score is not None:
+        score = score + preset.w_rank * (0.6 * (lib.rank - 0.5) + 0.4 * (lib.scene_score - 0.5))
+    if preset.w_highlight > 0 and lib.highlight is not None:
+        punch = (0.35 + 0.65 * slot.intensity) * (1.0 if (slot.strong or slot.band == "high") else 0.4)
+        score = score + preset.w_highlight * lib.highlight * punch
+    if preset.w_intensity > 0 and lib.intensity is not None:
+        score = score + preset.w_intensity * (0.5 - np.abs(lib.intensity - slot.intensity))
     return score, feasible
 
 
@@ -178,6 +206,8 @@ def place_window(scene: SceneRef, slot: Slot, preset: StylePreset, used: list[tu
     # accent: action peak just after the cut on strong beats
     accent = 0.15 if slot.strong else 0.4
     peak = scene.peak_time(scene.start, scene.end)
+    if preset.w_highlight > 0 and scene.highlight_t is not None and (slot.strong or slot.band == "high"):
+        peak = scene.highlight_t  # land the detected highlight right after the beat
     cands = {lo, hi, float(np.clip(peak - accent * need, lo, hi))}
     if hi > lo:
         cands.update(float(x) for x in np.linspace(lo, hi, 7))

@@ -1,13 +1,108 @@
 import { useEffect, useState } from 'react'
 import { api, urls } from '../services/api'
-import type { Clip, MediaItem, Render, Scene, TransitionType, Version } from '../services/types'
+import type { Clip, FitMode, MediaItem, Render, Scene, TransitionType, Version } from '../services/types'
 import { colorFor, errMsg, fmtBytes, fmtDate, fmtTime } from '../services/format'
 import { useTimeline } from '../store/timelineStore'
 import { useProject } from '../store/projectStore'
 import { toast } from '../store/toastStore'
 import { ProgressBar, StatusBadge } from '../components/ui'
 import { MEDIA_DRAG_TYPE } from './TimelineCanvas'
-import { MAX_SPEED, MIN_SPEED } from './ops'
+import { MAX_SPEED, MAX_ZOOM, MIN_SPEED, MIN_ZOOM } from './ops'
+import { aspectLabel, clipFit, scaleToTier } from './reframe'
+
+const FIT_LABEL: Record<FitMode, string> = {
+  smart: 'AI auto reframe (track subject)', blur: 'Fit + blurred background', pad: 'Letterbox (black bars)', crop: 'Center crop',
+}
+const ASPECTS = ['16:9', '9:16', '1:1', '4:5', '4:3', '21:9']
+
+// ------------------------------------------------------------------ reframe (per clip)
+function ReframeControls({ clip }: { clip: Clip }) {
+  const { doc, apply } = useTimeline()
+  const tracks = useProject((s) => s.tracks)
+  if (!doc) return null
+  const fit = clipFit(doc, clip)
+  const rf = clip.reframe ?? { mode: 'auto' as const, x: 0.5, y: 0.5, zoom: 1 }
+  const hasTrack = !!tracks[clip.media_id]?.t.length
+  return (
+    <div className="space-y-2">
+      <span className="label">Framing</span>
+      <select className="input" value={clip.fit ?? ''} onChange={(e) => apply({ type: 'set_reframe', clip_id: clip.id, fit: (e.target.value || null) as FitMode | null })}>
+        <option value="">Project default ({FIT_LABEL[doc.fit]})</option>
+        {(Object.keys(FIT_LABEL) as FitMode[]).map((f) => <option key={f} value={f}>{FIT_LABEL[f]}</option>)}
+      </select>
+      {fit === 'smart' && (
+        <div className="space-y-2 rounded-md border border-ink-700 p-2">
+          <div className="grid grid-cols-3 gap-1">
+            {(['auto', 'center', 'manual'] as const).map((m) => (
+              <button key={m} className={`btn-sm rounded ${rf.mode === m ? 'bg-accent text-white' : 'btn-ghost'}`}
+                onClick={() => apply({ type: 'set_reframe', clip_id: clip.id, mode: m })}>
+                {m === 'auto' ? 'Track' : m === 'center' ? 'Center' : 'Manual'}
+              </button>
+            ))}
+          </div>
+          {rf.mode === 'auto' && <div className="text-[11px] text-slate-400">{hasTrack ? 'Follows the detected subject (faces, people, motion).' : 'No subject track for this clip yet – re-run analysis. Centered for now.'}</div>}
+          {rf.mode === 'manual' && (
+            <>
+              <label className="block text-xs text-slate-400">Horizontal {Math.round(rf.x * 100)}%
+                <input type="range" className="w-full" min={0} max={1} step={0.01} value={rf.x} onChange={(e) => apply({ type: 'set_reframe', clip_id: clip.id, x: Number(e.target.value) })} />
+              </label>
+              <label className="block text-xs text-slate-400">Vertical {Math.round(rf.y * 100)}%
+                <input type="range" className="w-full" min={0} max={1} step={0.01} value={rf.y} onChange={(e) => apply({ type: 'set_reframe', clip_id: clip.id, y: Number(e.target.value) })} />
+              </label>
+            </>
+          )}
+          <label className="block text-xs text-slate-400">Zoom {rf.zoom.toFixed(2)}×
+            <input type="range" className="w-full" min={MIN_ZOOM} max={MAX_ZOOM} step={0.05} value={rf.zoom} onChange={(e) => apply({ type: 'set_reframe', clip_id: clip.id, zoom: Number(e.target.value) })} />
+          </label>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ project format (aspect conversion)
+function FormatControls() {
+  const { doc, save } = useTimeline()
+  const { projectId, refreshProject } = useProject()
+  const [aspect, setAspect] = useState('')
+  const [reframe, setReframe] = useState(true)
+  const [busy, setBusy] = useState(false)
+  if (!doc || !projectId) return null
+  const cur = aspectLabel(doc.canvas[0], doc.canvas[1])
+
+  async function convert() {
+    if (!aspect || !projectId) return
+    setBusy(true)
+    try {
+      await save({ autosave: false, label: 'Before aspect conversion' })
+      const r = await api.convertAspect(projectId, { aspect, reframe, base_revision: useTimeline.getState().revision })
+      if (r.version.document) useTimeline.getState().replaceFromServer(r.version.document, r.revision, r.version.number)
+      void refreshProject()
+      toast.ok(`Converted to ${aspect}${reframe ? ' with AI auto reframe' : ''} – the previous format is in History`)
+      setAspect('')
+    } catch (e) {
+      toast.err(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="text-xs text-slate-400">Canvas {cur} · {doc.canvas[0]}×{doc.canvas[1]} · {doc.fps} fps</div>
+      <div className="flex gap-2">
+        <select className="input flex-1" value={aspect} onChange={(e) => setAspect(e.target.value)} aria-label="Convert aspect ratio">
+          <option value="">Convert to…</option>
+          {ASPECTS.filter((a) => a !== cur).map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+        <button className="btn-ghost" disabled={!aspect || busy} onClick={convert}>{busy ? '…' : 'Convert'}</button>
+      </div>
+      <label className="flex items-center gap-2 text-xs text-slate-400">
+        <input type="checkbox" checked={reframe} onChange={(e) => setReframe(e.target.checked)} /> Reframe with AI subject tracking
+      </label>
+    </div>
+  )
+}
 
 // ------------------------------------------------------------------ media library
 export function MediaLibrary({ media, scenes, mediaIndex }: { media: MediaItem[]; scenes: Record<string, Scene[]>; mediaIndex: Record<string, number> }) {
@@ -141,6 +236,7 @@ export function PropertiesPanel({ mediaById }: { mediaById: Record<string, Media
                 </div>
               )}
             </div>
+            <ReframeControls clip={clip} />
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={clip.locked} onChange={(e) => apply({ type: 'set_lock', clip_id: clip.id, locked: e.target.checked })} />
               Lock clip (keep it when regenerating)
@@ -157,12 +253,11 @@ export function PropertiesPanel({ mediaById }: { mediaById: Record<string, Media
         )}
         <div className="space-y-3 border-t border-ink-700 pt-3">
           <div className="label">Project output</div>
+          <FormatControls />
           <label className="block">
             <span className="text-xs text-slate-400">Fit clips to frame</span>
-            <select className="input mt-1" value={doc.fit} onChange={(e) => apply({ type: 'set_doc', fit: e.target.value as 'blur' | 'pad' | 'crop' })}>
-              <option value="blur">Blurred background</option>
-              <option value="pad">Letterbox (black bars)</option>
-              <option value="crop">Crop to fill</option>
+            <select className="input mt-1" value={doc.fit} onChange={(e) => apply({ type: 'set_doc', fit: e.target.value as FitMode })}>
+              {(Object.keys(FIT_LABEL) as FitMode[]).map((f) => <option key={f} value={f}>{FIT_LABEL[f]}</option>)}
             </select>
           </label>
           <label className="block">
@@ -231,7 +326,8 @@ export function RenderList({ projectId, renders, onChange }: { projectId: string
 }
 
 export function ExportForm({ projectId, onStarted }: { projectId: string; onStarted: () => void }) {
-  const [resolution, setResolution] = useState('2160p')
+  const canvas = useTimeline((s) => s.doc?.canvas) ?? [3840, 2160]
+  const [resolution, setResolution] = useState('project')
   const [fps, setFps] = useState(30)
   const [codec, setCodec] = useState('h264')
   const [encoder, setEncoder] = useState('auto')
@@ -259,7 +355,10 @@ export function ExportForm({ projectId, onStarted }: { projectId: string; onStar
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <label className="block"><span className="label">Resolution</span>
         <select className="input mt-1" value={resolution} onChange={(e) => setResolution(e.target.value)}>
-          <option value="2160p">4K UHD (2160p)</option><option value="1080p">Full HD (1080p)</option>
+          {[['project', 'Project size'], ['2160p', '4K UHD'], ['1440p', 'QHD'], ['1080p', 'Full HD'], ['720p', 'HD']].map(([id, label]) => {
+            const [w, h] = scaleToTier(canvas as [number, number], id)
+            return <option key={id} value={id}>{label} — {w}×{h}</option>
+          })}
         </select></label>
       <label className="block"><span className="label">Frame rate</span>
         <select className="input mt-1" value={fps} onChange={(e) => setFps(Number(e.target.value))}>
@@ -277,7 +376,7 @@ export function ExportForm({ projectId, onStarted }: { projectId: string; onStar
         </select></label>
       <div className="col-span-2 flex items-end sm:col-span-4">
         <button className="btn-primary" disabled={busy} onClick={start}>{busy ? 'Queuing…' : 'Start export'}</button>
-        <span className="ml-3 text-xs text-slate-400">Renders from the original files. One 4K export runs at a time; others wait in the queue.</span>
+        <span className="ml-3 text-xs text-slate-400">Renders from the original files ({aspectLabel(canvas[0], canvas[1])}). One export runs at a time; others wait in the queue.</span>
       </div>
     </div>
   )

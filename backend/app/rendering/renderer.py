@@ -29,6 +29,7 @@ class RenderInputs:
     durations: dict[str, float]
     music_path: Path | None
     settings: EncodeSettings
+    framing: dict[str, dict] | None = None  # media_id -> subject track (AI auto reframe)
 
 
 @dataclass
@@ -61,7 +62,7 @@ def render_timeline(
     pieces_dir.mkdir(exist_ok=True)
     doc = inp.doc
     s = inp.settings
-    plan: RenderPlan = plan_render(doc, s.fps, inp.durations)
+    plan: RenderPlan = plan_render(doc, s.fps, inp.durations, inp.framing)
     cp = dict(checkpoint or {})
     lock = threading.Lock()
     mix = float((doc.get("audio") or {}).get("source_audio_mix") or 0.0)

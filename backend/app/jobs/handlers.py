@@ -229,11 +229,12 @@ def editor_candidates(ctx: JobContext) -> dict[str, Any]:
         cur = tl_svc.current_version(db, p)
         existing = cur[1].document if cur else None
         music_id = music.id
+        opts = tl_svc.generation_options(p, pl)
     ctx.progress(0.1, "Generating Cinematic, Balanced and Energetic edits", force=True)
     alts = generate_alternatives(
-        audio, clips, fps=int(pl.get("fps", 30)), music_media_id=music_id, existing=existing,
+        audio, clips, music_media_id=music_id, existing=existing,
         preserve_locked=bool(pl.get("preserve_locked", True)), preserve_edited=bool(pl.get("preserve_edited", True)),
-        seed=int(pl.get("seed", 0)), analysis_id=aid, params=pl.get("params") or {},
+        seed=int(pl.get("seed", 0)), analysis_id=aid, params=pl.get("params") or {}, **opts,
     )
     gen_id = new_id()
     with session_scope() as db:
@@ -263,11 +264,14 @@ def editor_generate(ctx: JobContext) -> dict[str, Any]:
         cur = tl_svc.current_version(db, p)
         existing = cur[1].document if cur else None
         music_id = music.id
+        opts = tl_svc.generation_options(p, pl)
+    common = opts.pop("common_params")
+    params = {**common, **(pl.get("params") or {})} or None
     ctx.progress(0.1, f"Generating {pl.get('preset', 'balanced')} edit", force=True)
     doc, metrics = generate_timeline(
-        audio, clips, preset_name=pl.get("preset", "balanced"), params=pl.get("params"), fps=int(pl.get("fps", 30)),
+        audio, clips, preset_name=pl.get("preset", "balanced"), params=params,
         music_media_id=music_id, existing=existing, preserve_locked=bool(pl.get("preserve_locked", True)),
-        preserve_edited=bool(pl.get("preserve_edited", True)), seed=int(pl.get("seed", 0)), analysis_id=aid,
+        preserve_edited=bool(pl.get("preserve_edited", True)), seed=int(pl.get("seed", 0)), analysis_id=aid, **opts,
     )
     doc["metrics"] = metrics
     with session_scope() as db:
@@ -316,6 +320,7 @@ def render_run(ctx: JobContext) -> dict[str, Any]:
         has_audio = {i: bool(media[i].meta.get("has_audio")) for i in clip_ids}
         music_id = (doc.get("audio") or {}).get("media_id")
         music_path = Path(media[music_id].original_path) if music_id and music_id in media else None
+        framing = tl_svc.subject_tracks(db, r.project_id, clip_ids)
     encoder = choose_encoder(rs["codec"], rs.get("encoder", s.encoder))
     settings = EncodeSettings(
         width=int(rs["width"]), height=int(rs["height"]), fps=int(rs["fps"]), codec=rs["codec"], encoder=encoder,
@@ -332,7 +337,7 @@ def render_run(ctx: JobContext) -> dict[str, Any]:
 
     try:
         res = render_timeline(
-            RenderInputs(doc, paths, has_audio, durations, music_path, settings), work, out_path,
+            RenderInputs(doc, paths, has_audio, durations, music_path, settings, framing=framing), work, out_path,
             checkpoint=ctx.checkpoint, save_checkpoint=ctx.save_checkpoint, progress=prog, on_pid=ctx.add_pid,
             cancelled=ctx.is_cancelled, parallel=s.render_piece_parallel if kind == "final" else 3,
         )

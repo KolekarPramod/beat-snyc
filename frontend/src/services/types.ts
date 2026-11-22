@@ -112,6 +112,15 @@ export interface AudioAnalysis {
 }
 
 export type TransitionType = 'cut' | 'crossfade' | 'fade_black' | 'flash'
+export type FitMode = 'blur' | 'pad' | 'crop' | 'smart'
+export type ReframeMode = 'auto' | 'center' | 'manual'
+
+export interface Reframe {
+  mode: ReframeMode
+  x: number
+  y: number
+  zoom: number
+}
 
 export interface Clip {
   id: string
@@ -124,6 +133,8 @@ export interface Clip {
   locked: boolean
   edited: boolean
   transition_in: { type: TransitionType; duration: number }
+  fit?: FitMode
+  reframe?: Reframe
   beat_index?: number
   scene_index?: number
   score?: number
@@ -133,7 +144,7 @@ export interface TimelineDoc {
   schema: number
   fps: number
   canvas: [number, number]
-  fit: 'blur' | 'pad' | 'crop'
+  fit: FitMode
   preset?: string
   duration: number
   outro_fade: number
@@ -142,6 +153,11 @@ export interface TimelineDoc {
   beats?: { bpm: number; analysis_id: string }
   metrics?: Metrics
   generator?: Record<string, unknown>
+  ai?: {
+    scene_selection: { scenes_total: number; scenes_kept: number; excluded: number; seconds_total: number; seconds_kept: number } | null
+    music_trim: { lead: number; trail: number } | null
+    features: Record<string, number | boolean>
+  }
 }
 
 export interface Metrics {
@@ -159,6 +175,9 @@ export interface Metrics {
   motion_energy_corr: number | null
   transitions: number
   duration: number
+  highlights_used?: number
+  silent_seconds?: number
+  mean_clip_rank?: number
 }
 
 export interface Candidate {
@@ -283,4 +302,67 @@ export interface WsEvent {
   media_id?: string
   render_id?: string
   [k: string]: unknown
+}
+
+// ------------------------------------------------------------------ project formats (New Project wizard)
+export interface AspectOption {
+  id: string
+  ratio: [number, number]
+  label: string
+  dims: Record<string, [number, number]>
+}
+
+export interface FormatCatalog {
+  aspects: AspectOption[]
+  resolutions: { id: string; label: string }[]
+  fps: number[]
+  fits: { id: FitMode; label: string; description: string }[]
+  defaults: { aspect: string; resolution: string; fps: number; fit: FitMode }
+}
+
+// ------------------------------------------------------------------ AI editing
+export interface AiOptions {
+  scene_selection?: boolean
+  scene_keep?: number
+  highlights?: boolean
+  ranking?: boolean
+  intensity?: boolean
+  remove_silence?: boolean
+  trim_music_silence?: boolean
+}
+
+export interface Highlight {
+  t: number
+  start: number
+  end: number
+  score: number
+  scene_index: number
+}
+
+export interface ClipInsight {
+  media_id: string
+  filename: string
+  rank: number
+  score: number
+  rank_score: number
+  best_scene: number | null
+  highlights: Highlight[]
+  silent_ratio: number | null
+  has_audio_activity: boolean
+  subject_conf: number | null
+  face_ratio: number | null
+  has_subject_track: boolean
+  scenes: { index: number; start: number; end: number; score: number; highlight: number; silent_ratio: number; excluded: boolean }[]
+}
+
+export interface Insights {
+  clips: ClipInsight[]
+  music: { lead_silence: number; trail_silence: number; intense_beats: number[]; duration: number } | null
+  needs_reanalysis: number
+}
+
+export interface SubjectTrack {
+  t: number[]
+  x: number[]
+  y: number[]
 }

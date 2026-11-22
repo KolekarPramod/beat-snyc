@@ -4,13 +4,14 @@ import { api, urls } from '../services/api'
 import type { Candidate, Job, Render } from '../services/types'
 import { errMsg, fmtTime, pct, VARIANT_LABEL } from '../services/format'
 import { events } from '../services/ws'
-import { useProject } from '../store/projectStore'
+import { projectAi, useProject } from '../store/projectStore'
 import { useTimeline } from '../store/timelineStore'
 import { toast } from '../store/toastStore'
 import { MiniTimeline } from '../components/AudioViews'
 import { FeedbackForm } from '../components/FeedbackForm'
 import { Empty, ProgressBar, Spinner } from '../components/ui'
 import { PreviewPlayer, type PreviewQuality } from '../editor/PreviewPlayer'
+import { AiSwitches } from '../editor/AiPanel'
 
 const DESCRIPTIONS: Record<string, string> = {
   cinematic: 'Long smooth shots, crossfades on phrase changes, calmer footage.',
@@ -21,7 +22,7 @@ const DESCRIPTIONS: Record<string, string> = {
 export function ComparePage() {
   const { projectId } = useParams()
   const nav = useNavigate()
-  const { media, musicId, jobProgress } = useProject()
+  const { media, musicId, jobProgress, tracks, project } = useProject()
   const [cands, setCands] = useState<Candidate[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pending, setPending] = useState<Job | null>(null)
@@ -58,7 +59,8 @@ export function ComparePage() {
   async function generate() {
     if (!projectId) return
     try {
-      const r = await api.generateCandidates(projectId, { fps: 30, preserve_locked: preserve, preserve_edited: preserve })
+      const fps = Number((project?.settings as { fps?: number } | undefined)?.fps) || 30
+      const r = await api.generateCandidates(projectId, { fps, preserve_locked: preserve, preserve_edited: preserve, ai: projectAi(useProject.getState().project) })
       setPending(r.job)
       toast.info('Generating three alternative edits…')
     } catch (e) {
@@ -107,6 +109,11 @@ export function ComparePage() {
         </div>
       </div>
 
+      <details className="panel p-3">
+        <summary className="cursor-pointer text-sm text-slate-200">✨ AI editing options <span className="text-xs text-slate-500">– scene selection, highlights, ranking, beat intensity, silence removal</span></summary>
+        <div className="mt-3"><AiSwitches compact /></div>
+      </details>
+
       {pending && (
         <div className="panel space-y-1 p-3">
           <div className="flex items-center gap-2 text-sm text-slate-200"><Spinner /> {pendingLive?.message || 'Queued…'}</div>
@@ -133,9 +140,10 @@ export function ComparePage() {
                 </div>
                 <div className="space-y-3 p-3">
                   {isActive ? (
-                    <PreviewPlayer doc={c.document} musicId={musicId} time={time} playing={playing} onTime={setTime} onPlaying={setPlaying} quality={quality} />
+                    <PreviewPlayer doc={c.document} musicId={musicId} time={time} playing={playing} onTime={setTime} onPlaying={setPlaying} quality={quality} tracks={tracks} />
                   ) : (
-                    <button className="flex aspect-video w-full items-center justify-center rounded-md bg-black text-sm text-slate-300 hover:text-white"
+                    <button className="flex w-full items-center justify-center rounded-md bg-black text-sm text-slate-300 hover:text-white"
+                      style={{ aspectRatio: `${c.document.canvas[0]} / ${c.document.canvas[1]}`, maxHeight: '50vh' }}
                       onClick={() => { setPlaying(false); setTime(0); setActive(c.id) }}>▶ Preview this edit</button>
                   )}
                   {isActive && (
@@ -158,7 +166,9 @@ export function ComparePage() {
                       </div>
                     ))}
                   </dl>
-                  <div className="text-[11px] text-slate-500">{m.transitions} transitions · shots {m.min_shot.toFixed(2)}–{m.max_shot.toFixed(2)}s · {fmtTime(m.duration)}</div>
+                  <div className="text-[11px] text-slate-500">{m.transitions} transitions · shots {m.min_shot.toFixed(2)}–{m.max_shot.toFixed(2)}s · {fmtTime(m.duration)}
+                    {m.highlights_used !== undefined && ` · ★ ${m.highlights_used} highlights · ${m.silent_seconds?.toFixed(1)}s silent audio`}
+                    {c.document.ai?.scene_selection && ` · ${c.document.ai.scene_selection.scenes_kept}/${c.document.ai.scene_selection.scenes_total} scenes`}</div>
 
                   <div className="rounded-md bg-ink-900 p-2">
                     {!rnd ? (

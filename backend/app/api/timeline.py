@@ -24,18 +24,20 @@ router = APIRouter(tags=["timeline"])
 class GenerateIn(BaseModel):
     preset: str = "balanced"
     params: dict[str, Any] | None = None
-    fps: int = Field(default=30)
+    fps: int | None = None  # default: the project's frame rate
     preserve_locked: bool = True
     preserve_edited: bool = True
     seed: int = 0
+    ai: dict[str, Any] | None = None  # AI editing switches (default: the project's saved AI options)
 
 
 class CandidatesIn(BaseModel):
     params: dict[str, dict[str, Any]] | None = None  # per-variant overrides
-    fps: int = 30
+    fps: int | None = None
     preserve_locked: bool = True
     preserve_edited: bool = True
     seed: int = 0
+    ai: dict[str, Any] | None = None
 
 
 class SaveIn(BaseModel):
@@ -57,9 +59,17 @@ def _check_ready(db: Session, project: Project) -> None:
         raise HTTPException(409, str(e)) from e
 
 
-def _check_fps(fps: int) -> None:
-    if fps not in (24, 25, 30, 50, 60):
+def _check_fps(fps: int | None) -> None:
+    if fps is not None and fps not in (24, 25, 30, 50, 60):
         raise HTTPException(422, "fps must be 24, 25, 30, 50 or 60")
+
+
+def _check_ai(ai: dict[str, Any] | None) -> dict[str, Any] | None:
+    if ai is None:
+        return None
+    from app.api.projects import _clean_ai
+
+    return _clean_ai(ai)
 
 
 @router.get("/presets")
@@ -73,8 +83,10 @@ def generate(body: GenerateIn, project: Project = Depends(owned_project), db: Se
         raise HTTPException(422, f"Unknown preset '{body.preset}'")
     _check_fps(body.fps)
     _check_ready(db, project)
+    payload = body.model_dump()
+    payload["ai"] = _check_ai(body.ai)
     job = queue.enqueue(db, queue="analysis", kind="editor.generate", user_id=project.user_id, project_id=project.id,
-                        payload=body.model_dump(), priority=20)
+                        payload=payload, priority=20)
     db.commit()
     return {"job": job_out(job)}
 
@@ -83,8 +95,10 @@ def generate(body: GenerateIn, project: Project = Depends(owned_project), db: Se
 def generate_candidates(body: CandidatesIn, project: Project = Depends(owned_project), db: Session = Depends(get_db)) -> dict:
     _check_fps(body.fps)
     _check_ready(db, project)
+    payload = body.model_dump()
+    payload["ai"] = _check_ai(body.ai)
     job = queue.enqueue(db, queue="analysis", kind="editor.candidates", user_id=project.user_id, project_id=project.id,
-                        payload=body.model_dump(), priority=20)
+                        payload=payload, priority=20)
     db.commit()
     return {"job": job_out(job)}
 
@@ -139,6 +153,7 @@ def save_timeline(body: SaveIn, project: Project = Depends(owned_project), db: S
     except TimelineValidationError as e:
         raise HTTPException(422, str(e)) from e
     v = tl_svc.add_version(db, project, doc, "manual", label=body.label or "Manual edit", coalesce=body.autosave)
+    project_svc.sync_format(project, doc)
     project_svc.recompute_status(db, project)
     db.commit()
     return {"revision": tl.revision, "version": version_out(v), "document": doc}
@@ -162,6 +177,7 @@ def apply_ops(body: OpsIn, project: Project = Depends(owned_project), db: Sessio
     except (TimelineValidationError, KeyError) as e:
         raise HTTPException(422, f"Invalid operation: {e}") from e
     v = tl_svc.add_version(db, project, doc, "manual", label="Edit", coalesce=True)
+    project_svc.sync_format(project, doc)
     db.commit()
     return {"revision": tl.revision, "version": version_out(v), "document": doc}
 

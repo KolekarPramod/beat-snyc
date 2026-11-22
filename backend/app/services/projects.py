@@ -54,3 +54,27 @@ def summary(db: Session, project: Project) -> dict:
 
 def delete_project_files(project: Project) -> None:
     storage.remove_tree(storage.project_dir(project.user_id, project.id))
+
+
+def sync_format(project: Project, doc: dict) -> None:
+    """Keep the project's output format in step with its timeline (after e.g. an aspect change).
+
+    Only for projects with an explicit format (created by the wizard or converted);
+    legacy projects keep using their preset's canvas.
+    """
+    from app.editor.canvas import aspect_of, tier_of
+
+    st = dict(project.settings or {})
+    if not st.get("canvas") or not doc.get("canvas"):
+        return
+    canvas = [int(doc["canvas"][0]), int(doc["canvas"][1])]
+    changed = False
+    if st.get("canvas") != canvas:
+        st.update(canvas=canvas, aspect=aspect_of(*canvas), resolution=tier_of(*canvas))
+        changed = True
+    for k in ("fit", "fps"):
+        if doc.get(k) is not None and st.get(k) != doc[k]:
+            st[k] = doc[k]
+            changed = True
+    if changed:
+        project.settings = st

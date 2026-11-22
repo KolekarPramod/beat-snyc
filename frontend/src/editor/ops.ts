@@ -5,12 +5,16 @@
  * Model: magnetic main track – clips are an ordered gapless sequence,
  * start = sum of previous durations, duration = (src_out - src_in) / speed.
  */
-import type { Clip, TimelineDoc, TransitionType } from '../services/types'
+import type { Clip, FitMode, ReframeMode, TimelineDoc, TransitionType } from '../services/types'
 
 export const MIN_CLIP = 0.1
 export const MIN_SPEED = 0.25
 export const MAX_SPEED = 4
 export const TRANSITIONS: TransitionType[] = ['cut', 'crossfade', 'fade_black', 'flash']
+export const FITS: FitMode[] = ['blur', 'pad', 'crop', 'smart']
+export const REFRAME_MODES: ReframeMode[] = ['auto', 'center', 'manual']
+export const MIN_ZOOM = 1
+export const MAX_ZOOM = 3
 
 export class TimelineError extends Error {}
 
@@ -26,7 +30,8 @@ export type Op =
   | { type: 'set_speed'; clip_id: string; speed: number }
   | { type: 'set_transition'; clip_id: string; transition: TransitionType; duration?: number }
   | { type: 'set_lock'; clip_id: string; locked: boolean }
-  | { type: 'set_doc'; fit?: TimelineDoc['fit']; outro_fade?: number; fps?: number; source_audio_mix?: number }
+  | { type: 'set_reframe'; clip_id: string; fit?: FitMode | null; mode?: ReframeMode; x?: number; y?: number; zoom?: number }
+  | { type: 'set_doc'; fit?: TimelineDoc['fit']; outro_fade?: number; fps?: number; source_audio_mix?: number; canvas?: [number, number] }
 
 const r = (x: number, n = 6) => {
   const f = 10 ** n
@@ -82,6 +87,35 @@ export function normalize(doc: TimelineDoc): TimelineDoc {
   })
   d.duration = r(t)
   return d
+}
+
+/** Mirrors backend/app/editor/canvas.py validate_canvas. */
+export function validateCanvas(c: unknown): [number, number] {
+  if (!Array.isArray(c) || c.length < 2) throw new TimelineError('Canvas must be [width, height] in whole pixels')
+  const [w, h] = [Number(c[0]), Number(c[1])]
+  if (!Number.isInteger(w) || !Number.isInteger(h)) throw new TimelineError('Canvas must be [width, height] in whole pixels')
+  if (w % 2 || h % 2) throw new TimelineError('Canvas width and height must be even')
+  if (Math.min(w, h) < 128 || Math.max(w, h) > 4096) throw new TimelineError('Canvas sides must be within 128–4096 px')
+  if (w * h > 3840 * 2160) throw new TimelineError('Canvas larger than 4K UHD (3840×2160 pixels)')
+  if (Math.max(w / h, h / w) > 3 + 1e-9) throw new TimelineError('Canvas aspect ratio must be between 1:3 and 3:1')
+  return [w, h]
+}
+
+function reframeValue(cur: Clip['reframe'] | undefined, op: { mode?: ReframeMode; x?: number; y?: number; zoom?: number }) {
+  const base = { mode: 'auto' as ReframeMode, x: 0.5, y: 0.5, zoom: 1, ...(cur || {}) }
+  const rf = { mode: base.mode, x: base.x, y: base.y, zoom: base.zoom }
+  if (op.mode !== undefined) rf.mode = op.mode
+  else if (op.x !== undefined || op.y !== undefined) rf.mode = 'manual'
+  if (op.x !== undefined) rf.x = op.x
+  if (op.y !== undefined) rf.y = op.y
+  if (op.zoom !== undefined) rf.zoom = op.zoom
+  if (!REFRAME_MODES.includes(rf.mode)) throw new TimelineError(`reframe mode must be one of ${REFRAME_MODES.join(', ')}`)
+  const [x, y, z] = [Number(rf.x), Number(rf.y), Number(rf.zoom)]
+  if (![x, y, z].every(Number.isFinite)) throw new TimelineError('reframe x, y and zoom must be numbers')
+  rf.x = r(Math.min(1, Math.max(0, x)), 4)
+  rf.y = r(Math.min(1, Math.max(0, y)), 4)
+  rf.zoom = r(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)), 3)
+  return rf
 }
 
 function find(doc: TimelineDoc, id: string): number {
@@ -206,11 +240,24 @@ export function applyOp(doc: TimelineDoc, op: Op, media: Record<string, number> 
     case 'set_lock':
       clips[find(d, op.clip_id)].locked = op.locked
       break
+    case 'set_reframe': {
+      const c = clips[find(d, op.clip_id)]
+      if (op.fit !== undefined) {
+        if (op.fit === null) delete c.fit
+        else if (!FITS.includes(op.fit)) throw new TimelineError('Unknown fit')
+        else c.fit = op.fit
+      }
+      if (op.mode !== undefined || op.x !== undefined || op.y !== undefined || op.zoom !== undefined) c.reframe = reframeValue(c.reframe, op)
+      c.edited = true
+      break
+    }
     case 'set_doc':
+      if (op.fit !== undefined && !FITS.includes(op.fit)) throw new TimelineError('Unknown fit')
       if (op.fit !== undefined) d.fit = op.fit
       if (op.outro_fade !== undefined) d.outro_fade = op.outro_fade
       if (op.fps !== undefined) d.fps = op.fps
       if (op.source_audio_mix !== undefined) d.audio.source_audio_mix = op.source_audio_mix
+      if (op.canvas !== undefined) d.canvas = validateCanvas(op.canvas)
       break
     default:
       throw new TimelineError(`Unknown operation '${(op as { type: string }).type}'`)

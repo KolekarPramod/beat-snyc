@@ -21,6 +21,7 @@ class Slot:
     strong: bool
     section_start: bool
     beat_index: int
+    intensity: float = 0.5  # musical intensity rank (beat-intensity matching), set by the generator
 
     @property
     def duration(self) -> float:

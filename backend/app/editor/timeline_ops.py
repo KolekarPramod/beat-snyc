@@ -13,13 +13,16 @@ import copy
 import uuid
 from typing import Any
 
+from app.editor.canvas import DEFAULT_CANVAS, CanvasError, validate_canvas
+
 SCHEMA_VERSION = 1
 MIN_CLIP = 0.1
 MIN_SPEED, MAX_SPEED = 0.25, 4.0
 TRANSITIONS = ("cut", "crossfade", "fade_black", "flash")
 FPS_ALLOWED = (24, 25, 30, 50, 60)
-FITS = ("blur", "pad", "crop")
-CANVASES = ((3840, 2160), (2160, 3840), (1920, 1080), (1080, 1920), (2160, 2160))
+FITS = ("blur", "pad", "crop", "smart")  # smart = AI auto reframe (subject-tracking crop)
+REFRAME_MODES = ("auto", "center", "manual")
+MIN_ZOOM, MAX_ZOOM = 1.0, 3.0
 MAX_CLIPS = 2000
 
 
@@ -84,11 +87,12 @@ def validate_document(doc: Any, media_durations: dict[str, float], music_ids: se
     fps = doc.get("fps")
     if fps not in FPS_ALLOWED:
         raise TimelineValidationError(f"fps must be one of {FPS_ALLOWED}")
-    canvas = doc.get("canvas") or [3840, 2160]
-    if tuple(canvas) not in CANVASES:
-        raise TimelineValidationError("Unsupported canvas size")
+    try:
+        doc["canvas"] = list(validate_canvas(doc.get("canvas") or list(DEFAULT_CANVAS)))
+    except CanvasError as e:
+        raise TimelineValidationError(str(e)) from e
     if doc.get("fit", "blur") not in FITS:
-        raise TimelineValidationError("fit must be blur, pad or crop")
+        raise TimelineValidationError("fit must be smart, blur, pad or crop")
     tracks = doc.get("tracks")
     if not isinstance(tracks, list) or not tracks or not isinstance(tracks[0].get("clips"), list):
         raise TimelineValidationError("Timeline needs a video track with clips")
@@ -122,6 +126,10 @@ def validate_document(doc: Any, media_durations: dict[str, float], music_ids: se
         c["transition_in"] = {"type": tr["type"], "duration": float(tr.get("duration") or 0.0)}
         c["locked"] = bool(c.get("locked", False))
         c["edited"] = bool(c.get("edited", False))
+        if c.get("fit") is not None and c["fit"] not in FITS:
+            raise TimelineValidationError(f"Clip {cid}: unknown fit")
+        if c.get("reframe") is not None:
+            c["reframe"] = _reframe_value(c["reframe"], {})
     audio = doc.get("audio") or {}
     if music_ids is not None and audio.get("media_id") and audio["media_id"] not in music_ids:
         raise TimelineValidationError("Audio references unknown music")
@@ -132,6 +140,34 @@ def validate_document(doc: Any, media_durations: dict[str, float], music_ids: se
     if not 0 <= of <= 10:
         raise TimelineValidationError("outro_fade must be within 0–10 s")
     return normalize(doc)
+
+
+# ---------------------------------------------------------------- reframe
+
+
+def _reframe_value(cur: Any, op: dict) -> dict:
+    """Merge reframe fields from ``op`` into ``cur`` (validated, clamped, rounded)."""
+    if cur is not None and not isinstance(cur, dict):
+        raise TimelineValidationError("reframe must be an object")
+    rf = {"mode": "auto", "x": 0.5, "y": 0.5, "zoom": 1.0, **(cur or {})}
+    rf = {k: rf[k] for k in ("mode", "x", "y", "zoom")}
+    if "mode" in op:
+        rf["mode"] = op["mode"]
+    elif "x" in op or "y" in op:
+        rf["mode"] = "manual"
+    for k in ("x", "y", "zoom"):
+        if k in op:
+            rf[k] = op[k]
+    if rf["mode"] not in REFRAME_MODES:
+        raise TimelineValidationError(f"reframe mode must be one of {', '.join(REFRAME_MODES)}")
+    try:
+        x, y, z = float(rf["x"]), float(rf["y"]), float(rf["zoom"])
+    except (TypeError, ValueError) as e:
+        raise TimelineValidationError("reframe x, y and zoom must be numbers") from e
+    rf["x"] = _r(min(1.0, max(0.0, x)), 4)
+    rf["y"] = _r(min(1.0, max(0.0, y)), 4)
+    rf["zoom"] = _r(min(MAX_ZOOM, max(MIN_ZOOM, z)), 3)
+    return rf
 
 
 # ---------------------------------------------------------------- operations
@@ -254,10 +290,29 @@ def apply_op(doc: dict, op: dict, media_durations: dict[str, float] | None = Non
     elif t == "set_lock":
         i = _find(d, op["clip_id"])
         clips[i]["locked"] = bool(op["locked"])
+    elif t == "set_reframe":
+        c = clips[_find(d, op["clip_id"])]
+        if "fit" in op:
+            if op["fit"] is None:
+                c.pop("fit", None)
+            elif op["fit"] not in FITS:
+                raise TimelineValidationError("Unknown fit")
+            else:
+                c["fit"] = op["fit"]
+        if any(k in op for k in ("mode", "x", "y", "zoom")):
+            c["reframe"] = _reframe_value(c.get("reframe"), op)
+        c["edited"] = True
     elif t == "set_doc":
+        if "fit" in op and op["fit"] not in FITS:
+            raise TimelineValidationError("Unknown fit")
         for k in ("fit", "outro_fade", "fps"):
             if k in op:
                 d[k] = op[k]
+        if "canvas" in op:
+            try:
+                d["canvas"] = list(validate_canvas(op["canvas"]))
+            except CanvasError as e:
+                raise TimelineValidationError(str(e)) from e
         if "source_audio_mix" in op:
             d["audio"]["source_audio_mix"] = float(op["source_audio_mix"])
     else:

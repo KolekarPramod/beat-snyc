@@ -1,5 +1,6 @@
 import type {
-  AudioAnalysis, Candidate, FeedbackItem, Job, MediaItem, Preset, Project, Ratings, Render, TimelineDoc, UploadSession, User, Version,
+  AiOptions, AudioAnalysis, Candidate, FeedbackItem, FitMode, FormatCatalog, Insights, Job, MediaItem, Preset, Project, Ratings, Render,
+  SubjectTrack, TimelineDoc, UploadSession, User, Version,
 } from './types'
 
 export class ApiError extends Error {
@@ -78,7 +79,9 @@ export const api = {
 
   // projects
   projects: () => get<{ projects: Project[] }>('/api/projects'),
-  createProject: (name: string) => post<{ project: Project }>('/api/projects', { name }),
+  formats: () => get<FormatCatalog>('/api/formats'),
+  createProject: (name: string, format: { aspect?: string; resolution?: string; fps?: number; fit?: FitMode; ai?: AiOptions } = {}) =>
+    post<{ project: Project }>('/api/projects', { name, ...format }),
   project: (id: string) => get<{ project: Project }>(`/api/projects/${id}`),
   updateProject: (id: string, b: { name?: string; settings?: Record<string, unknown> }) => patch<{ project: Project }>(`/api/projects/${id}`, b),
   deleteProject: (id: string) => del(`/api/projects/${id}`),
@@ -103,10 +106,18 @@ export const api = {
 
   // editing
   presets: () => get<{ presets: Preset[] }>('/api/presets'),
-  generate: (pid: string, b: { preset: string; fps: number; preserve_locked: boolean; preserve_edited: boolean; params?: Record<string, unknown> }) =>
+  generate: (pid: string, b: { preset: string; fps?: number; preserve_locked: boolean; preserve_edited: boolean; params?: Record<string, unknown>; ai?: AiOptions }) =>
     post<{ job: Job }>(`/api/projects/${pid}/timeline/generate`, b),
-  generateCandidates: (pid: string, b: { fps: number; preserve_locked: boolean; preserve_edited: boolean }) =>
+  generateCandidates: (pid: string, b: { fps?: number; preserve_locked: boolean; preserve_edited: boolean; ai?: AiOptions }) =>
     post<{ job: Job }>(`/api/projects/${pid}/candidates/generate`, b),
+
+  // AI editing + auto reframe
+  insights: (pid: string) => get<{ insights: Insights; settings: { ai: AiOptions; excluded_scenes: string[] } }>(`/api/projects/${pid}/ai/insights`),
+  tracks: (pid: string) => get<{ tracks: Record<string, SubjectTrack> }>(`/api/projects/${pid}/ai/tracks`),
+  convertAspect: (pid: string, b: { aspect: string; resolution?: string; reframe: boolean; base_revision: number }) =>
+    post<{ revision: number; version: Version; settings: Record<string, unknown> }>(`/api/projects/${pid}/ai/convert`, b),
+  removeSilence: (pid: string, base_revision: number, threshold = 0.25) =>
+    post<{ changed: number; revision: number; version: Version }>(`/api/projects/${pid}/ai/remove-silence`, { base_revision, threshold }),
   candidates: (pid: string) => get<{ candidates: Candidate[]; selected_candidate_id: string | null; pending_job: Job | null }>(`/api/projects/${pid}/candidates`),
   selectCandidate: (cid: string) => post<{ version: Version; revision: number }>(`/api/candidates/${cid}/select`),
   candidatePreview: (cid: string, preview_quality: number) => post<{ render: Render }>(`/api/candidates/${cid}/preview-render`, { preview_quality }),

@@ -4,7 +4,7 @@ import { api } from '../services/api'
 import type { Preset, Render } from '../services/types'
 import { errMsg, fmtTime } from '../services/format'
 import { events } from '../services/ws'
-import { useProject } from '../store/projectStore'
+import { projectAi, useProject } from '../store/projectStore'
 import { setTimelineErrorHandler, useTimeline, type SaveState } from '../store/timelineStore'
 import { toast } from '../store/toastStore'
 import { Empty, Modal, Spinner } from '../components/ui'
@@ -12,6 +12,7 @@ import { FeedbackForm } from '../components/FeedbackForm'
 import { PreviewPlayer, type PreviewQuality } from '../editor/PreviewPlayer'
 import { TimelineCanvas } from '../editor/TimelineCanvas'
 import { ExportForm, HistoryPanel, MediaLibrary, PropertiesPanel, RenderList } from '../editor/Panels'
+import { AiPanel } from '../editor/AiPanel'
 import { clipIndexAt } from '../editor/ops'
 import type { SnapMode } from '../editor/snap'
 
@@ -21,7 +22,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
 
 export function EditorPage() {
   const { projectId } = useParams()
-  const { media, musicId, audio, scenes, refreshScenes, jobProgress } = useProject()
+  const { media, musicId, audio, scenes, refreshScenes, jobProgress, tracks } = useProject()
   const tl = useTimeline()
   const { doc, playhead, playing, selectedId, saveState, draft } = tl
   const [quality, setQuality] = useState<PreviewQuality>('auto')
@@ -31,7 +32,7 @@ export function EditorPage() {
   const [keepLocked, setKeepLocked] = useState(true)
   const [keepEdited, setKeepEdited] = useState(true)
   const [regenJob, setRegenJob] = useState<string | null>(null)
-  const [modal, setModal] = useState<null | 'export' | 'history' | 'feedback' | 'help'>(null)
+  const [modal, setModal] = useState<null | 'export' | 'history' | 'feedback' | 'help' | 'ai'>(null)
   const [renders, setRenders] = useState<Render[]>([])
   const [previewQ, setPreviewQ] = useState(540)
 
@@ -39,8 +40,15 @@ export function EditorPage() {
   const mediaById = useMemo(() => Object.fromEntries(media.map((m) => [m.id, m])), [media])
   const mediaIndex = useMemo(() => Object.fromEntries(videos.map((m, i) => [m.id, i])), [videos])
   const mediaNames = useMemo(() => Object.fromEntries(videos.map((m) => [m.id, m.filename])), [videos])
-  const beats = audio?.result?.beats ?? []
-  const downbeats = audio?.result?.downbeats ?? []
+  // timeline time 0 = music offset (AI "trim song silence" starts the edit on the first sound)
+  const offset = doc?.audio?.offset ?? 0
+  const beats = useMemo(() => (audio?.result?.beats ?? []).map((b) => b - offset).filter((b) => b >= 0), [audio, offset])
+  const downbeats = useMemo(() => (audio?.result?.downbeats ?? []).map((b) => b - offset).filter((b) => b >= 0), [audio, offset])
+  const musicDuration = audio?.result?.duration ?? 0
+  const shownPeaks = useMemo(() => {
+    if (!peaks || !offset || !musicDuration) return peaks
+    return peaks.slice(Math.floor((offset / musicDuration) * peaks.length))
+  }, [peaks, offset, musicDuration])
 
   const loadRenders = useCallback(() => {
     if (projectId) api.renders(projectId).then((r) => setRenders(r.renders)).catch(() => undefined)
@@ -134,7 +142,7 @@ export function EditorPage() {
     if (!projectId) return
     try {
       await tl.save({ autosave: false, label: 'Before regenerate' })
-      const r = await api.generate(projectId, { preset, fps: doc?.fps ?? 30, preserve_locked: keepLocked, preserve_edited: keepEdited })
+      const r = await api.generate(projectId, { preset, fps: doc?.fps ?? 30, preserve_locked: keepLocked, preserve_edited: keepEdited, ai: projectAi(useProject.getState().project) })
       setRegenJob(r.job.id)
       toast.info(`Regenerating (${preset})${keepLocked || keepEdited ? ' – keeping your locked/edited clips' : ''}…`)
     } catch (e) {
@@ -191,7 +199,7 @@ export function EditorPage() {
         <section className="flex min-h-0 flex-col items-center justify-center gap-2 bg-ink-950 p-3">
           <div className="w-full max-w-4xl" style={{ maxHeight: '100%' }}>
             <PreviewPlayer doc={doc} musicId={musicId} time={playhead} playing={playing} onTime={tl.setPlayhead} onPlaying={tl.setPlaying} quality={quality}
-              className="mx-auto max-h-[48vh]" />
+              className="mx-auto max-h-[48vh]" tracks={tracks} />
           </div>
           <div className="flex w-full max-w-4xl flex-wrap items-center gap-2">
             <button className="btn-ghost btn-sm" onClick={() => tl.setPlayhead(0)} title="Start (Home)">⏮</button>
@@ -232,6 +240,7 @@ export function EditorPage() {
         <button className="btn-ghost btn-sm" onClick={regenerate} disabled={!!regenJob}>
           {regenJob ? <><Spinner className="h-3 w-3" /> {Math.round((regenLive?.progress ?? 0) * 100)}%</> : '⟳ Regenerate'}
         </button>
+        <button className="btn-ghost btn-sm text-accent-soft" onClick={() => setModal('ai')} title="AI editing, ranking, highlights, silence removal">✨ AI</button>
         <Link to="../compare" className="btn-ghost btn-sm">Alternatives</Link>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <span className={`text-xs ${saveState === 'saved' ? 'text-emerald-400' : saveState === 'error' || saveState === 'conflict' ? 'text-rose-300' : 'text-slate-400'}`}
@@ -243,14 +252,14 @@ export function EditorPage() {
           </select>
           <button className="btn-ghost btn-sm" onClick={renderPreview}>Render preview</button>
           <button className="btn-primary btn-sm" onClick={() => { loadRenders(); setModal('export') }}>
-            Export 4K{activeRenders ? ` (${activeRenders})` : ''}
+            Export{activeRenders ? ` (${activeRenders})` : ''}
           </button>
           <button className="btn-ghost btn-sm" onClick={() => setModal('help')} title="Keyboard shortcuts">?</button>
         </div>
       </div>
 
       <div className="shrink-0 border-t border-ink-700 bg-ink-900 px-2 pb-1 pt-1">
-        <TimelineCanvas doc={doc} beats={beats} downbeats={downbeats} peaks={peaks} audioDuration={audio?.result?.duration ?? doc.duration}
+        <TimelineCanvas doc={doc} beats={beats} downbeats={downbeats} peaks={shownPeaks} audioDuration={musicDuration ? musicDuration - offset : doc.duration}
           mediaIndex={mediaIndex} mediaNames={mediaNames} onSeek={(t) => tl.setPlayhead(t)} />
       </div>
 
@@ -261,6 +270,9 @@ export function EditorPage() {
           <ExportForm projectId={projectId} onStarted={loadRenders} />
           <div className="border-t border-ink-700 pt-3"><RenderList projectId={projectId} renders={renders} onChange={loadRenders} /></div>
         </div>
+      </Modal>
+      <Modal open={modal === 'ai'} onClose={() => setModal(null)} title="AI editing" wide>
+        <AiPanel projectId={projectId} onRegenerate={() => { setModal(null); void regenerate() }} />
       </Modal>
       <Modal open={modal === 'history'} onClose={() => setModal(null)} title="Timeline history">
         <HistoryPanel projectId={projectId} onRestored={() => { void tl.load(projectId); setModal(null) }} />

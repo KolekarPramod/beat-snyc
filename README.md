@@ -4,11 +4,12 @@ BeatSync Editor turns a pile of short clips and one music track into a video cut
 
 Each tester:
 
+- creates a project in any format: **16:9, 9:16, 1:1, 4:5, 4:3 or 21:9**, 720p–4K, 24–60 fps;
 - uploads 30–100 clips and a song;
-- gets three automatic edits (**Cinematic**, **Balanced**, **Energetic**) cut on the beat;
+- gets three automatic edits (**Cinematic**, **Balanced**, **Energetic**) cut on the beat, with **AI editing** (scene selection, highlight detection, silence removal, smart clip ranking, beat-intensity matching);
 - compares and rates them;
-- refines one in a timeline editor;
-- exports a validated **3840×2160 MP4** (H.264/H.265, 30/60 fps, NVIDIA NVENC when available).
+- refines one in a timeline editor, with **AI auto reframe** (subject tracking, smart crop, fit/fill, one-click aspect-ratio conversion);
+- exports a validated MP4 at the project's size (up to 4K, H.264/H.265, NVIDIA NVENC when available).
 
 The app needs no Docker, PostgreSQL, Redis or Celery. Everything runs on the host: FastAPI, SQLite, a SQLite‑backed job queue with worker processes, and FFmpeg.
 
@@ -63,7 +64,11 @@ Configuration lives in `.env` (see `.env.example`): concurrency, quotas, disk an
 ## 3. Using it
 
 1. The **admin** signs in, opens **Admin → Tester accounts**, and creates an account for each tester. The Resources tab shows the LAN URL and a QR code for phones.
-2. Each **tester** signs in on their own device and creates a project.
+2. Each **tester** signs in on their own device and creates a project with the **New project** wizard:
+   - name and **aspect ratio** (16:9 YouTube, 9:16 Reels/TikTok/Shorts, 1:1, 4:5, 4:3, 21:9);
+   - **resolution** (720p, 1080p, 1440p, 4K – the exact pixel size is shown, e.g. 1080×1920 for 9:16 1080p), **frame rate** (24–60);
+   - **framing** for clips whose shape differs from the canvas: *AI auto reframe* (default), blurred background, letterbox or center crop;
+   - which **AI editing** features to use (all on by default; changeable later).
 3. **Media.** Drop the clips and one music file onto the page. Uploads are chunked (8 MB), with three files in parallel and automatic retries. If a tab closes or the network drops, select the same files again and only the missing chunks are sent.
 4. **Analysis.** This runs automatically and shows:
    - the waveform with beat and downbeat markers;
@@ -83,12 +88,15 @@ Configuration lives in `.env` (see `.env.example`): concurrency, quotas, disk an
    - Split (`S`), duplicate (`Ctrl+D`), delete, or replace (drop a library clip onto the middle of a clip).
    - Insert by dropping onto a clip's edge.
    - Set speed (0.25–4×), transitions (cut, crossfade, fade through black, white flash), fit mode (blurred background, letterbox, crop), clip‑audio mix and an end fade.
+   - **Framing** per clip (Properties panel): project default or a fit override; with AI reframe choose *Track* (follow the detected subject), *Center* or *Manual* (horizontal/vertical position) and a zoom of 1–3×.
+   - **Convert** the whole edit to another aspect ratio (Properties → Project output). The timeline and project switch to the new canvas and are reframed by AI; the previous format stays in History.
+   - **✨ AI**: switch AI editing features for the next regeneration, see the smart clip ranking (highlights, faces, silent audio), exclude individual scenes, and **Remove silent moments** – clips are slid off silent clip audio without moving any cut.
    - Undo/redo with `Ctrl+Z`/`Ctrl+Shift+Z`.
    - Changes **autosave** every 1.5 s. They survive a browser refresh; any unsaved draft is offered for restore.
    - **History** restores any earlier version.
    - **Lock** a clip, or simply edit it, and **Regenerate** with any preset. Locked and edited clips keep their exact position and footage.
    - Preview quality can be Auto, 360p or 720p. **Render preview** (360/540/720p) gives an exact low‑res render.
-7. **Export 4K.** Choose 2160p or 1080p, 24–60 fps, H.264 or H.265, and Auto/NVENC/CPU. Progress is live. The finished MP4 is validated with ffprobe and can then be downloaded.
+7. **Export.** Choose the project size or a 4K/1440p/1080p/720p version of it (same aspect ratio), 24–60 fps, H.264 or H.265, and Auto/NVENC/CPU. Progress is live. The finished MP4 is validated with ffprobe and can then be downloaded.
 8. **Feedback.** Testers rate auto quality, beat sync, clip selection, transitions and overall. Admins see aggregates per style and per tester, and can export a CSV.
 
 Keyboard shortcuts in the editor:
@@ -128,7 +136,10 @@ Keyboard shortcuts in the editor:
 | Module | Path | Role |
 |---|---|---|
 | Audio analysis engine | `backend/app/audio/` | BPM (least‑squares beat grid), beats, downbeats (4/4 phase), energy (RMS + flux), sections (Foote novelty snapped to downbeats), waveform peaks |
-| Video analysis engine | `backend/app/video/` | ffprobe validation (by content, not extension), 360p + 720p proxies in one decode, PySceneDetect scenes, OpenCV motion/sharpness/exposure/shake/histograms, scene thumbnails |
+| Video analysis engine | `backend/app/video/` | ffprobe validation (by content, not extension), 360p + 720p proxies in one decode, PySceneDetect scenes, OpenCV motion/sharpness/exposure/shake/histograms, scene thumbnails, clip-audio loudness + silent ranges (`activity.py`) |
+| AI auto reframe | `backend/app/video/reframe.py` + `frontend/src/editor/reframe.ts` | subject detection in the analysis decode pass (faces → people → independent motion → saliency, one-off detections ignored), per-scene zero-phase smoothed camera path with speed limit and static-shot lock; renderer turns the path into FFmpeg `crop` expressions of `t`, the browser preview applies the same window |
+| Project formats | `backend/app/editor/canvas.py` | aspect ratios × resolution tiers → canvas, canvas validation (even, ≤4K, ≤4096 px a side, 1:3–3:1), export/preview sizes (`/api/formats`) |
+| AI editing engine | `backend/app/editor/ai.py` | scene scoring + selection, smart clip ranking, highlight detection (motion peaks + loud clip audio + subject), silence (clip audio, song lead/tail), per-beat intensity; plugs into the generator's scoring and window placement |
 | Beat‑sync engine + timeline generator | `backend/app/editor/` | energy‑adaptive beat‑grid cut points; scoring (quality, motion↔energy, accent alignment, repetition, visual‑cluster variety, continuity); beam search; preserved clips; presets |
 | Manual editing engine | `backend/app/editor/timeline_ops.py` + `frontend/src/editor/ops.ts` | pure validated ops, checked against a shared golden fixture |
 | Rendering engine | `backend/app/rendering/` | frame‑exact planner, per‑piece FFmpeg encodes from **originals** (proxies for previews), NVENC detection and CPU fallback, concat without re‑encode, audio mux, ffprobe validation |
@@ -142,12 +153,16 @@ Keyboard shortcuts in the editor:
 The timeline is a versioned JSON document and is the single source of truth.
 
 ```json
-{ "schema": 1, "fps": 30, "canvas": [3840, 2160], "fit": "blur", "preset": "balanced", "duration": 34.8, "outro_fade": 1.0,
+{ "schema": 1, "fps": 30, "canvas": [1080, 1920], "fit": "smart", "preset": "balanced", "duration": 34.8, "outro_fade": 1.0,
   "audio": {"media_id": "…", "offset": 0, "gain": 1, "source_audio_mix": 0},
   "tracks": [{"id": "v1", "kind": "video", "clips": [
     {"id": "c1", "media_id": "…", "src_in": 3.2, "src_out": 4.6, "start": 0.0, "duration": 1.4, "speed": 1.0,
-     "locked": false, "edited": false, "transition_in": {"type": "cut|crossfade|fade_black|flash", "duration": 0.25}}]}] }
+     "locked": false, "edited": false, "transition_in": {"type": "cut|crossfade|fade_black|flash", "duration": 0.25},
+     "fit": "smart|blur|pad|crop (optional override)", "reframe": {"mode": "auto|center|manual", "x": 0.5, "y": 0.5, "zoom": 1.0}}]}] }
 ```
+
+- `canvas` is any valid size (see *Project formats*); `fit: "smart"` is AI auto reframe. Old documents (`blur`/`pad`/`crop`, 3840×2160) render exactly as before.
+- `audio.offset` > 0 means the edit starts that far into the song (AI "trim song silence"); beats in the editor are shifted accordingly.
 
 - The main track is **magnetic**: clips form an ordered sequence with no gaps, and `start` is derived from the order.
 - `duration = (src_out − src_in) / speed`.
@@ -259,9 +274,9 @@ storage/uploads/<upload_id>/   storage/tmp/<job_id>/   storage/logs/   storage/r
 ## 7. Tests
 
 ```bash
-cd backend && .venv/bin/pytest            # 87 tests: audio, video, generator, ops, queue, render, API/isolation/security/uploads
+cd backend && .venv/bin/pytest            # 131 tests: audio, video, generator, ops, queue, render, formats, reframe, AI editing, API/isolation/security/uploads
 cd backend && .venv/bin/pytest -m slow    # real 4K renders: H.264 30/60 fps, H.265, NVENC H.264/HEVC – ffprobe-validated
-cd frontend && npm test                   # 31 tests: TS ops vs. golden fixture, undo/redo/autosave/draft recovery, upload resume
+cd frontend && npm test                   # 49 tests: TS ops + canvas sizes vs. shared fixtures, reframe math, undo/redo/autosave/draft recovery, upload resume
 cd frontend && npm run build              # tsc --noEmit + vite build
 ```
 
@@ -294,7 +309,9 @@ BS_ADMIN_USER=admin BS_ADMIN_PASSWORD=… backend/.venv/bin/python scripts/load_
 
 - SQLite plus a single worker supervisor suits a small team of testers on one host. It is not built for many concurrent heavy users.
 - The browser preview plays proxies and approximates transitions (a crossfade shows the previous clip's last frame). **Render preview** gives an exact low‑res check.
-- Clips in a different orientation from the canvas are fitted with a blurred background by default. Letterbox and crop are also available.
+- AI auto reframe uses OpenCV only (Haar faces, HOG people, optical flow, spectral saliency – no model downloads). It prefers faces and people; visible bystanders (e.g. visitors behind a glass case) are treated as subjects. Switch such a clip to *Center* or *Manual* framing.
+- Clips analyzed before the AI features existed have no subject track or clip-audio data: they use centered framing until re-analyzed (✨ AI → *Re-analyze*).
+- Scene selection never drops footage the song needs: when the footage is short, all of it is kept.
 - Madmom is not installed: on Python 3.10 its build is fragile, and librosa beat tracking with downbeat phase estimation is used instead.
 - When the total footage is shorter than the song, some footage must be reused. The generator does this only as a last resort and reports it ("Reused bits").
 - 4K export time depends heavily on the encoder. NVENC is several times faster than x264/x265 `medium`.

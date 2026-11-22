@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import inspect
 from sqlalchemy.exc import OperationalError
 
-from app.api import admin, analysis, auth, feedback, jobs, media, projects, renders, timeline, uploads, ws
+from app.api import admin, ai, analysis, auth, feedback, jobs, media, projects, renders, timeline, uploads, ws
 from app.core.config import get_settings
 from app.core.db import get_engine, init_engine
 from app.core.lan import access_urls, allowed_origins
@@ -44,7 +44,7 @@ def create_app() -> FastAPI:
                   docs_url="/api/docs", redoc_url="/api/redoc", openapi_url="/api/openapi.json")
 
     api_routers = [auth.router, projects.router, uploads.router, media.router, analysis.router, timeline.router,
-                   renders.router, jobs.router, feedback.router, admin.router]
+                   renders.router, jobs.router, feedback.router, admin.router, ai.router]
     for r in api_routers:
         app.include_router(r, prefix="/api")
     app.include_router(ws.router)

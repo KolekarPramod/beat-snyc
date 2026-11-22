@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { urls } from '../services/api'
-import type { Clip, TimelineDoc } from '../services/types'
+import type { Clip, SubjectTrack, TimelineDoc } from '../services/types'
 import { clipIndexAt } from './ops'
+import { clipFit, framingAt, smartBox } from './reframe'
 import { fmtTime } from '../services/format'
 
 export type PreviewQuality = 'auto' | 360 | 720
@@ -21,6 +22,8 @@ interface Props {
   onPlaying: (p: boolean) => void
   quality: PreviewQuality
   className?: string
+  /** AI auto reframe subject tracks (media_id -> path); smart-fit clips follow them */
+  tracks?: Record<string, SubjectTrack>
 }
 
 const DRIFT = 0.15
@@ -31,7 +34,8 @@ const DRIFT = 0.15
  * double-buffered so the next clip is preloaded before each beat cut.
  * Transitions are approximated (exact output: use "Render preview").
  */
-export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, quality, className = '' }: Props) {
+export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, quality, className = '', tracks }: Props) {
+  const box = useRef<HTMLDivElement>(null)
   const audio = useRef<HTMLAudioElement>(null)
   const vids = [useRef<HTMLVideoElement>(null), useRef<HTMLVideoElement>(null)]
   const overlay = useRef<HTMLDivElement>(null)
@@ -68,6 +72,29 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
     }
   }, [q]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Position a video element for its clip's fit mode (smart = subject-tracking crop, like the renderer). */
+  const frame = useCallback((el: HTMLVideoElement | null, c: Clip | undefined, t: number) => {
+    if (!el || !c) return
+    const fit = clipFit(doc, c)
+    const W = box.current?.clientWidth ?? 0
+    const H = box.current?.clientHeight ?? 0
+    if (fit === 'smart' && el.videoWidth && W && H) {
+      const f = framingAt(c, tracks?.[c.media_id], desiredSrcTime(c, t))
+      const b = smartBox(el.videoWidth, el.videoHeight, W, H, f.x, f.y, f.zoom)
+      el.style.objectFit = 'fill'
+      el.style.left = `${b.left}px`
+      el.style.top = `${b.top}px`
+      el.style.width = `${b.width}px`
+      el.style.height = `${b.height}px`
+    } else {
+      el.style.objectFit = fit === 'crop' || fit === 'smart' ? 'cover' : 'contain'
+      el.style.left = '0px'
+      el.style.top = '0px'
+      el.style.width = '100%'
+      el.style.height = '100%'
+    }
+  }, [doc, tracks]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const applyVisuals = useCallback((t: number, i: number) => {
     const c = clips[i]
     const a = vids[active.current].current
@@ -75,6 +102,10 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
     if (!c || !a || !b) return
     a.style.zIndex = '2'
     b.style.zIndex = '1'
+    frame(a, c, t)
+    const nxt = clips[i + 1]
+    if (nxt && loaded.current[1 - active.current] === nxt.id) frame(b, nxt, nxt.start)
+    else if (i > 0 && loaded.current[1 - active.current] === clips[i - 1].id) frame(b, clips[i - 1], t)
     const local = t - c.start
     const tr = c.transition_in
     a.style.opacity = tr.type === 'crossfade' && local < tr.duration ? String(Math.max(0, local / tr.duration)) : '1'
@@ -100,7 +131,7 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
       o.style.background = white > black ? '#fff' : '#000'
       o.style.opacity = String(Math.max(black, white))
     }
-  }, [clips, doc.duration, doc.outro_fade]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [clips, doc.duration, doc.outro_fade, frame]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Show the frame for time t on the active element (and preload the next clip). */
   const present = useCallback((t: number, isPlaying: boolean) => {
@@ -195,14 +226,23 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
     present(time, playing)
   }, [q, doc]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // re-frame when tracks arrive or the player is resized (phone rotation, panel resize)
+  useEffect(() => {
+    present(lastT.current, playing)
+    const el = box.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => present(lastT.current, playing))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [tracks]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const aspect = useMemo(() => `${doc.canvas[0]} / ${doc.canvas[1]}`, [doc.canvas])
-  const fit = doc.fit === 'crop' ? 'cover' : 'contain'
 
   return (
-    <div className={`relative w-full overflow-hidden rounded-md bg-black ${className}`} style={{ aspectRatio: aspect }}>
+    <div ref={box} className={`relative w-full overflow-hidden rounded-md bg-black ${className}`} style={{ aspectRatio: aspect }}>
       {vids.map((v, i) => (
-        <video key={i} ref={v} className="absolute inset-0 h-full w-full" style={{ objectFit: fit }} playsInline preload="auto" muted
-          onLoadedMetadata={() => present(lastT.current, playing)} />
+        <video key={i} ref={v} className="absolute" style={{ left: 0, top: 0, width: '100%', height: '100%', objectFit: 'contain' }}
+          playsInline preload="auto" muted onLoadedMetadata={() => present(lastT.current, playing)} />
       ))}
       <div ref={overlay} className="pointer-events-none absolute inset-0 z-[3]" style={{ opacity: 0 }} />
       {hasMusic && <audio ref={audio} src={urls.audio(musicId!)} preload="auto" />}

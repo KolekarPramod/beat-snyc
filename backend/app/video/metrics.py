@@ -6,6 +6,7 @@ Samples ~``sample_fps`` frames/s from the (already upright) proxy and computes:
 * sharpness – variance of the Laplacian at 320px width
 * brightness / contrast – mean / std of luma
 * hist     – normalized HSV histogram (8x4x4 = 128 bins)
+* subjects – AI reframe subject detections (faces / people / motion / saliency)
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ class FrameSamples:
     brightness: list[float] = field(default_factory=list)
     contrast: list[float] = field(default_factory=list)
     hists: list[np.ndarray] = field(default_factory=list)
+    subjects: list = field(default_factory=list)  # reframe.Subject per sample
     frames_for_thumbs: dict[int, np.ndarray] = field(default_factory=dict)
 
 
@@ -39,8 +41,15 @@ def sample_metrics(
     width: int = 320,
     thumb_times: list[float] | None = None,
     progress: Callable[[float], None] | None = None,
+    detect_subjects: bool = True,
 ) -> FrameSamples:
     import cv2
+
+    detector = None
+    if detect_subjects:
+        from app.video.reframe import SubjectDetector
+
+        detector = SubjectDetector()
 
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
@@ -81,6 +90,7 @@ def sample_metrics(
                     hist = cv2.calcHist([hsv], [0, 1, 2], None, list(HIST_BINS), [0, 180, 0, 256, 0, 256]).flatten()
                     out.hists.append((hist / (hist.sum() + 1e-9)).astype(np.float32))
                     flow_small = cv2.resize(gray, (width // 2, max(2, gray.shape[0] // 2)), interpolation=cv2.INTER_AREA)
+                    flow = None
                     if prev_small is not None and prev_small.shape == flow_small.shape:
                         flow = cv2.calcOpticalFlowFarneback(prev_small, flow_small, None, 0.5, 2, 13, 2, 5, 1.1, 0)
                         dt = max(1e-3, t - prev_t)
@@ -93,6 +103,8 @@ def sample_metrics(
                         out.motion.append(0.0)
                         out.global_dx.append(0.0)
                         out.global_dy.append(0.0)
+                    if detector is not None:
+                        out.subjects.append(detector.detect(small, gray, flow))
                     prev_small = flow_small
                     prev_t = t
                     if progress and n_frames:

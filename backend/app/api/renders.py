@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import NOT_FOUND, current_user, end_transaction, owned, owned_project
 from app.api.serializers import render_out
 from app.core.db import get_db
+from app.editor.canvas import DEFAULT_CANVAS, scale_short, scale_to_tier
 from app.editor.timeline_ops import TimelineValidationError, validate_document
 from app.jobs import queue
 from app.models import EditCandidate, Job, Project, RenderJob, RenderOutput, User
@@ -26,7 +27,7 @@ router = APIRouter(tags=["renders"])
 
 class RenderIn(BaseModel):
     kind: str = Field(default="final", pattern="^(final|preview)$")
-    resolution: str = Field(default="2160p", pattern="^(2160p|1080p)$")
+    resolution: str = Field(default="2160p", pattern="^(2160p|1440p|1080p|720p|project)$")
     fps: int = 30
     codec: str = Field(default="h264", pattern="^(h264|h265)$")
     encoder: str = Field(default="auto", pattern="^(auto|nvenc|cpu)$")
@@ -39,13 +40,10 @@ class PreviewIn(BaseModel):
 
 
 def _dims(canvas: list[int], kind: str, resolution: str, preview_q: int) -> tuple[int, int]:
-    w, h = int(canvas[0]), int(canvas[1])
+    """Output size for the timeline canvas: previews by short side, exports fitted into a resolution tier."""
     if kind == "preview":
-        short = preview_q
-    else:
-        short = 2160 if resolution == "2160p" else 1080
-    scale = short / min(w, h)
-    return int(round(w * scale / 2)) * 2, int(round(h * scale / 2)) * 2
+        return scale_short(canvas, preview_q)
+    return scale_to_tier(canvas, resolution)
 
 
 def _output(db: Session, r: RenderJob) -> dict | None:
@@ -70,7 +68,7 @@ def _create(db: Session, project: Project, doc: dict, body: RenderIn, *, version
                                                     RenderJob.status.in_(["queued", "running"]))).first()
         if active:
             raise HTTPException(409, "A final render for this project is already in progress")
-    w, h = _dims(doc.get("canvas") or [3840, 2160], body.kind, body.resolution, body.preview_quality)
+    w, h = _dims(doc.get("canvas") or list(DEFAULT_CANVAS), body.kind, body.resolution, body.preview_quality)
     settings = {"width": w, "height": h, "fps": body.fps, "codec": body.codec, "encoder": body.encoder,
                 "preview_quality": body.preview_quality, "resolution": body.resolution}
     r = RenderJob(user_id=project.user_id, project_id=project.id, kind=body.kind, timeline_version_id=version_id,

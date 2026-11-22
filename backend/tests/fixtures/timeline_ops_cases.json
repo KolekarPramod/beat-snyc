@@ -1837,6 +1837,504 @@
     ],
     "duration": 6.5
    }
+  },
+  {
+   "name": "doc canvas + smart fit",
+   "op": {
+    "type": "set_doc",
+    "canvas": [
+     1080,
+     1920
+    ],
+    "fit": "smart"
+   },
+   "expected": {
+    "schema": 1,
+    "fps": 30,
+    "canvas": [
+     1080,
+     1920
+    ],
+    "fit": "smart",
+    "preset": "balanced",
+    "outro_fade": 1.0,
+    "audio": {
+     "media_id": "music",
+     "offset": 0.0,
+     "gain": 1.0,
+     "source_audio_mix": 0.0
+    },
+    "tracks": [
+     {
+      "id": "v1",
+      "kind": "video",
+      "clips": [
+       {
+        "id": "c1",
+        "media_id": "a",
+        "src_in": 0.0,
+        "src_out": 2.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "cut",
+         "duration": 0.0
+        },
+        "duration": 2.0,
+        "start": 0.0
+       },
+       {
+        "id": "c2",
+        "media_id": "b",
+        "src_in": 1.0,
+        "src_out": 2.5,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "crossfade",
+         "duration": 0.5
+        },
+        "duration": 1.5,
+        "start": 2.0
+       },
+       {
+        "id": "c3",
+        "media_id": "a",
+        "src_in": 4.0,
+        "src_out": 5.0,
+        "speed": 0.5,
+        "locked": true,
+        "edited": false,
+        "transition_in": {
+         "type": "flash",
+         "duration": 0.2
+        },
+        "duration": 2.0,
+        "start": 3.5
+       },
+       {
+        "id": "c4",
+        "media_id": "c",
+        "src_in": 0.0,
+        "src_out": 1.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "fade_black",
+         "duration": 0.4
+        },
+        "duration": 1.0,
+        "start": 5.5
+       }
+      ]
+     }
+    ],
+    "duration": 6.5
+   }
+  },
+  {
+   "name": "reframe manual position",
+   "op": {
+    "type": "set_reframe",
+    "clip_id": "c2",
+    "x": 0.3,
+    "y": 0.62,
+    "zoom": 1.25
+   },
+   "expected": {
+    "schema": 1,
+    "fps": 30,
+    "canvas": [
+     3840,
+     2160
+    ],
+    "fit": "blur",
+    "preset": "balanced",
+    "outro_fade": 1.0,
+    "audio": {
+     "media_id": "music",
+     "offset": 0.0,
+     "gain": 1.0,
+     "source_audio_mix": 0.0
+    },
+    "tracks": [
+     {
+      "id": "v1",
+      "kind": "video",
+      "clips": [
+       {
+        "id": "c1",
+        "media_id": "a",
+        "src_in": 0.0,
+        "src_out": 2.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "cut",
+         "duration": 0.0
+        },
+        "duration": 2.0,
+        "start": 0.0
+       },
+       {
+        "id": "c2",
+        "media_id": "b",
+        "src_in": 1.0,
+        "src_out": 2.5,
+        "speed": 1.0,
+        "locked": false,
+        "edited": true,
+        "transition_in": {
+         "type": "crossfade",
+         "duration": 0.5
+        },
+        "duration": 1.5,
+        "start": 2.0,
+        "reframe": {
+         "mode": "manual",
+         "x": 0.3,
+         "y": 0.62,
+         "zoom": 1.25
+        }
+       },
+       {
+        "id": "c3",
+        "media_id": "a",
+        "src_in": 4.0,
+        "src_out": 5.0,
+        "speed": 0.5,
+        "locked": true,
+        "edited": false,
+        "transition_in": {
+         "type": "flash",
+         "duration": 0.2
+        },
+        "duration": 2.0,
+        "start": 3.5
+       },
+       {
+        "id": "c4",
+        "media_id": "c",
+        "src_in": 0.0,
+        "src_out": 1.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "fade_black",
+         "duration": 0.4
+        },
+        "duration": 1.0,
+        "start": 5.5
+       }
+      ]
+     }
+    ],
+    "duration": 6.5
+   }
+  },
+  {
+   "name": "reframe fit override",
+   "op": {
+    "type": "set_reframe",
+    "clip_id": "c1",
+    "fit": "smart",
+    "mode": "auto"
+   },
+   "expected": {
+    "schema": 1,
+    "fps": 30,
+    "canvas": [
+     3840,
+     2160
+    ],
+    "fit": "blur",
+    "preset": "balanced",
+    "outro_fade": 1.0,
+    "audio": {
+     "media_id": "music",
+     "offset": 0.0,
+     "gain": 1.0,
+     "source_audio_mix": 0.0
+    },
+    "tracks": [
+     {
+      "id": "v1",
+      "kind": "video",
+      "clips": [
+       {
+        "id": "c1",
+        "media_id": "a",
+        "src_in": 0.0,
+        "src_out": 2.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": true,
+        "transition_in": {
+         "type": "cut",
+         "duration": 0.0
+        },
+        "duration": 2.0,
+        "start": 0.0,
+        "fit": "smart",
+        "reframe": {
+         "mode": "auto",
+         "x": 0.5,
+         "y": 0.5,
+         "zoom": 1.0
+        }
+       },
+       {
+        "id": "c2",
+        "media_id": "b",
+        "src_in": 1.0,
+        "src_out": 2.5,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "crossfade",
+         "duration": 0.5
+        },
+        "duration": 1.5,
+        "start": 2.0
+       },
+       {
+        "id": "c3",
+        "media_id": "a",
+        "src_in": 4.0,
+        "src_out": 5.0,
+        "speed": 0.5,
+        "locked": true,
+        "edited": false,
+        "transition_in": {
+         "type": "flash",
+         "duration": 0.2
+        },
+        "duration": 2.0,
+        "start": 3.5
+       },
+       {
+        "id": "c4",
+        "media_id": "c",
+        "src_in": 0.0,
+        "src_out": 1.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "fade_black",
+         "duration": 0.4
+        },
+        "duration": 1.0,
+        "start": 5.5
+       }
+      ]
+     }
+    ],
+    "duration": 6.5
+   }
+  },
+  {
+   "name": "reframe clamps",
+   "op": {
+    "type": "set_reframe",
+    "clip_id": "c3",
+    "mode": "manual",
+    "x": 1.7,
+    "y": -0.2,
+    "zoom": 9
+   },
+   "expected": {
+    "schema": 1,
+    "fps": 30,
+    "canvas": [
+     3840,
+     2160
+    ],
+    "fit": "blur",
+    "preset": "balanced",
+    "outro_fade": 1.0,
+    "audio": {
+     "media_id": "music",
+     "offset": 0.0,
+     "gain": 1.0,
+     "source_audio_mix": 0.0
+    },
+    "tracks": [
+     {
+      "id": "v1",
+      "kind": "video",
+      "clips": [
+       {
+        "id": "c1",
+        "media_id": "a",
+        "src_in": 0.0,
+        "src_out": 2.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "cut",
+         "duration": 0.0
+        },
+        "duration": 2.0,
+        "start": 0.0
+       },
+       {
+        "id": "c2",
+        "media_id": "b",
+        "src_in": 1.0,
+        "src_out": 2.5,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "crossfade",
+         "duration": 0.5
+        },
+        "duration": 1.5,
+        "start": 2.0
+       },
+       {
+        "id": "c3",
+        "media_id": "a",
+        "src_in": 4.0,
+        "src_out": 5.0,
+        "speed": 0.5,
+        "locked": true,
+        "edited": true,
+        "transition_in": {
+         "type": "flash",
+         "duration": 0.2
+        },
+        "duration": 2.0,
+        "start": 3.5,
+        "reframe": {
+         "mode": "manual",
+         "x": 1.0,
+         "y": 0.0,
+         "zoom": 3.0
+        }
+       },
+       {
+        "id": "c4",
+        "media_id": "c",
+        "src_in": 0.0,
+        "src_out": 1.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "fade_black",
+         "duration": 0.4
+        },
+        "duration": 1.0,
+        "start": 5.5
+       }
+      ]
+     }
+    ],
+    "duration": 6.5
+   }
+  },
+  {
+   "name": "reframe clear fit",
+   "op": {
+    "type": "set_reframe",
+    "clip_id": "c4",
+    "fit": null
+   },
+   "expected": {
+    "schema": 1,
+    "fps": 30,
+    "canvas": [
+     3840,
+     2160
+    ],
+    "fit": "blur",
+    "preset": "balanced",
+    "outro_fade": 1.0,
+    "audio": {
+     "media_id": "music",
+     "offset": 0.0,
+     "gain": 1.0,
+     "source_audio_mix": 0.0
+    },
+    "tracks": [
+     {
+      "id": "v1",
+      "kind": "video",
+      "clips": [
+       {
+        "id": "c1",
+        "media_id": "a",
+        "src_in": 0.0,
+        "src_out": 2.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "cut",
+         "duration": 0.0
+        },
+        "duration": 2.0,
+        "start": 0.0
+       },
+       {
+        "id": "c2",
+        "media_id": "b",
+        "src_in": 1.0,
+        "src_out": 2.5,
+        "speed": 1.0,
+        "locked": false,
+        "edited": false,
+        "transition_in": {
+         "type": "crossfade",
+         "duration": 0.5
+        },
+        "duration": 1.5,
+        "start": 2.0
+       },
+       {
+        "id": "c3",
+        "media_id": "a",
+        "src_in": 4.0,
+        "src_out": 5.0,
+        "speed": 0.5,
+        "locked": true,
+        "edited": false,
+        "transition_in": {
+         "type": "flash",
+         "duration": 0.2
+        },
+        "duration": 2.0,
+        "start": 3.5
+       },
+       {
+        "id": "c4",
+        "media_id": "c",
+        "src_in": 0.0,
+        "src_out": 1.0,
+        "speed": 1.0,
+        "locked": false,
+        "edited": true,
+        "transition_in": {
+         "type": "fade_black",
+         "duration": 0.4
+        },
+        "duration": 1.0,
+        "start": 5.5
+       }
+      ]
+     }
+    ],
+    "duration": 6.5
+   }
   }
  ],
  "errors": [
@@ -1868,6 +2366,49 @@
    "op": {
     "type": "explode",
     "clip_id": "c1"
+   }
+  },
+  {
+   "name": "odd canvas",
+   "op": {
+    "type": "set_doc",
+    "canvas": [
+     1081,
+     1920
+    ]
+   }
+  },
+  {
+   "name": "tiny canvas",
+   "op": {
+    "type": "set_doc",
+    "canvas": [
+     64,
+     64
+    ]
+   }
+  },
+  {
+   "name": "bad reframe mode",
+   "op": {
+    "type": "set_reframe",
+    "clip_id": "c1",
+    "mode": "spin"
+   }
+  },
+  {
+   "name": "bad fit",
+   "op": {
+    "type": "set_reframe",
+    "clip_id": "c1",
+    "fit": "stretch"
+   }
+  },
+  {
+   "name": "bad doc fit",
+   "op": {
+    "type": "set_doc",
+    "fit": "stretch"
    }
   }
  ]

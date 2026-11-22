@@ -43,12 +43,19 @@ def video_codec_args(s: EncodeSettings) -> list[str]:
     raise ValueError(f"unknown encoder {s.encoder}")
 
 
-def _fit_chain(inp: str, out: str, s: EncodeSettings, tag: str) -> str:
+def _fit_chain(inp: str, out: str, s: EncodeSettings, tag: str, src: Source | None = None) -> str:
     W, H = s.width, s.height
-    if s.fit == "crop":
+    fit = (src.fit if src is not None and src.fit else s.fit) or "blur"
+    if fit == "smart":
+        from app.video.reframe import crop_filter
+
+        path = (src.path if src is not None and src.path else [[0.0, 0.5, 0.5]])
+        zoom = src.zoom if src is not None else 1.0
+        return f"[{inp}]{crop_filter(path, W, H, zoom)},scale={W}:{H}:flags=lanczos:out_range=tv,setsar=1[{out}]"
+    if fit == "crop":
         return (f"[{inp}]scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos:out_range=tv,"
                 f"crop={W}:{H},setsar=1[{out}]")
-    if s.fit == "pad":
+    if fit == "pad":
         return (f"[{inp}]scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:out_range=tv,"
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[{out}]")
     bw, bh = max(2, W // 8 // 2 * 2), max(2, H // 8 // 2 * 2)
@@ -65,7 +72,7 @@ def _source_chain(input_idx: int, src: Source, frames: int, s: EncodeSettings, t
     hold = frames / s.fps + 1.0
     pre = (f"[{input_idx}:v]setpts=(PTS-STARTPTS)/{src.speed:.6f},fps={s.fps},"
            f"tpad=stop_mode=clone:stop_duration={hold:.3f}[{tag}raw]")
-    return pre + ";" + _fit_chain(f"{tag}raw", f"{tag}fit", s, tag)
+    return pre + ";" + _fit_chain(f"{tag}raw", f"{tag}fit", s, tag, src)
 
 
 def _input_args(path: Path, src: Source, frames: int, fps: int) -> list[str]:

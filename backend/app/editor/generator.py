@@ -11,8 +11,9 @@ from typing import Any
 
 import numpy as np
 
+from app.editor import ai
 from app.editor.cut_points import AudioContext, Slot, build_slots, quantize
-from app.editor.scoring import Library, Placement, build_library, place_window, static_scores
+from app.editor.scoring import Library, Placement, annotate_library, build_library, place_window, static_scores
 from app.editor.styles import ALTERNATIVE_VARIANTS, StylePreset, resolve_preset
 from app.editor.timeline_ops import SCHEMA_VERSION, normalize
 
@@ -127,7 +128,11 @@ def _assign_transitions(clips: list[dict], slots_by_id: dict[str, Slot], preset:
         c["transition_in"] = {"type": kind, "duration": round(quantize(dur, fps), 4) if kind != "cut" else 0.0}
 
 
-def compute_metrics(doc: dict, ctx: AudioContext, lib: Library | None = None) -> dict[str, Any]:
+def _uses_ai(p: StylePreset) -> bool:
+    return p.scene_keep < 1.0 or p.w_rank > 0 or p.w_highlight > 0 or p.w_intensity > 0 or p.avoid_silence
+
+
+def compute_metrics(doc: dict, ctx: AudioContext, lib: Library | None = None, info: ai.LibraryInfo | None = None) -> dict[str, Any]:
     clips = doc["tracks"][0]["clips"]
     fps = int(doc["fps"])
     if not clips:
@@ -161,7 +166,19 @@ def compute_metrics(doc: dict, ctx: AudioContext, lib: Library | None = None) ->
                 er.append(ctx.rank(ctx.energy_between(c["start"], c["start"] + c["duration"])))
         if len(mr) > 2 and np.std(mr) > 1e-6 and np.std(er) > 1e-6:
             corr = float(np.corrcoef(mr, er)[0, 1])
-    return {
+    extra: dict[str, Any] = {}
+    if info is not None:
+        hl = 0
+        silent_s = 0.0
+        for c in clips:
+            for h in info.highlights.get(c["media_id"], []):
+                if c["src_in"] - 1e-6 <= h["t"] <= c["src_out"] + 1e-6:
+                    hl += 1
+                    break
+            silent_s += ai._overlap(c["src_in"], c["src_out"], info.silent.get(c["media_id"], [])) / max(1e-6, c["speed"])
+        ranks = [info.clip_rank.get(c["media_id"], 0.5) for c in clips]
+        extra = {"highlights_used": hl, "silent_seconds": round(silent_s, 2), "mean_clip_rank": round(float(np.mean(ranks)), 3)}
+    return {**extra, 
         "cuts": len(clips) - 1,
         "clips": len(clips),
         "avg_shot": round(float(durs.mean()), 3),
@@ -193,18 +210,43 @@ def generate_timeline(
     seed: int = 0,
     analysis_id: str = "",
     library: Library | None = None,
+    canvas: tuple[int, int] | list[int] | None = None,
+    fit: str | None = None,
+    excluded_scenes: set[str] | None = None,
 ) -> tuple[dict, dict]:
-    """Return (timeline_document, metrics)."""
+    """Return (timeline_document, metrics).
+
+    ``canvas`` / ``fit`` come from the project format (they override the preset's);
+    ``excluded_scenes`` are ``"media_id:scene_index"`` keys the user switched off.
+    """
     preset = resolve_preset(preset_name, params)
+    # ---- AI: music silence trim (t=0 of the timeline = first sound of the song)
+    music_offset = 0.0
+    trail = 0.0
+    if preset.trim_silence:
+        music_offset, trail = ai.music_silence(audio)
+        audio = ai.trim_audio(audio, music_offset, trail)
     ctx = AudioContext.from_analysis(audio)
-    lib = library or build_library(clips, seed=seed)
     total = quantize(ctx.duration, fps)
+    # ---- AI: scene ranking, selection, highlights, silence
+    all_media = {c["media_id"] for c in clips}
+    info: ai.LibraryInfo | None = None
+    selection: dict | None = None
+    use_clips = clips
+    if _uses_ai(preset) or excluded_scenes:
+        info = ai.analyze_library(clips)
+        if preset.scene_keep < 1.0 or excluded_scenes:
+            use_clips, selection = ai.select_scenes(clips, info, preset.scene_keep, excluded_scenes, need_seconds=total)
+            library = None
+    lib = library or build_library(use_clips, seed=seed)
+    if info is not None:
+        annotate_library(lib, info)
 
     # ---- preserved clips (locked / manually edited) keep their positions
     fixed: list[dict] = []
     if existing:
         ex = normalize(existing)
-        valid_media = set(lib.media_ids)
+        valid_media = all_media
         for c in ex["tracks"][0]["clips"]:
             if c["media_id"] not in valid_media:
                 continue
@@ -224,6 +266,9 @@ def generate_timeline(
     slots: list[Slot] = []
     for a, b in free:
         slots.extend(build_slots(ctx, preset, fps, a, b, index_offset=len(slots)))
+    for s, inten in zip(slots, ai.slot_intensities(slots, ctx)):
+        s.intensity = float(inten)
+    silent = lib.silent if preset.avoid_silence else {}
     seq: list[tuple[float, Slot | dict]] = [(s.start, s) for s in slots] + [(c["start"], c) for c in fixed]
     seq.sort(key=lambda x: x[0])
 
@@ -256,7 +301,7 @@ def generate_timeline(
                 if total_score[si] <= -1e8:
                     continue
                 sc = lib.scenes[int(si)]
-                pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []))
+                pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []) + silent.get(sc.media_idx, []))
                 if pl is not None:
                     placed.append((si, sc, pl))
             if not any(pl.overlap < 0.01 for _, _, pl in placed):
@@ -266,7 +311,7 @@ def generate_timeline(
                     if total_score[si] <= -1e8:
                         break
                     sc = lib.scenes[int(si)]
-                    pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []))
+                    pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []) + silent.get(sc.media_idx, []))
                     if pl is not None and pl.overlap < 0.01:
                         placed.append((si, sc, pl))
             if any(pl.overlap < 0.01 for _, _, pl in placed):
@@ -320,27 +365,35 @@ def generate_timeline(
     doc = {
         "schema": SCHEMA_VERSION,
         "fps": fps,
-        "canvas": list(preset.canvas),
-        "fit": preset.fit,
+        "canvas": list(canvas) if canvas else list(preset.canvas),
+        "fit": fit or preset.fit,
         "preset": preset.name,
         "duration": total,
         "outro_fade": preset.outro_fade,
-        "audio": {"media_id": music_media_id, "offset": 0.0, "gain": 1.0, "source_audio_mix": 0.0},
+        "audio": {"media_id": music_media_id, "offset": round(music_offset, 4), "gain": 1.0, "source_audio_mix": 0.0},
         "tracks": [{"id": "v1", "kind": "video", "clips": out_clips}],
         "beats": {"bpm": ctx.bpm, "analysis_id": analysis_id},
         "generator": {"preset": preset.name, "params": params or {}, "seed": seed,
                       "preserved": len(fixed)},
     }
+    if info is not None or preset.trim_silence:
+        doc["ai"] = {
+            "scene_selection": selection,
+            "music_trim": {"lead": round(music_offset, 3), "trail": round(trail, 3)} if preset.trim_silence else None,
+            "features": {k: getattr(preset, k) for k in ("scene_keep", "w_rank", "w_highlight", "w_intensity", "avoid_silence", "trim_silence")},
+        }
     doc = normalize(doc)
-    return doc, compute_metrics(doc, ctx, lib)
+    return doc, compute_metrics(doc, ctx, lib, info)
 
 
 def generate_alternatives(audio: dict, clips: list[dict], **kw: Any) -> list[tuple[str, dict, dict]]:
     """Generate the three comparison edits (Cinematic, Balanced, Energetic) sharing one library."""
     lib = build_library(clips, seed=kw.get("seed", 0))
     params = kw.pop("params", None) or {}
+    common = kw.pop("common_params", None) or {}
     out = []
     for v in ALTERNATIVE_VARIANTS:
-        doc, metrics = generate_timeline(audio, clips, preset_name=v, params=params.get(v), library=lib, **kw)
+        p = {**common, **(params.get(v) or {})} or None
+        doc, metrics = generate_timeline(audio, clips, preset_name=v, params=p, library=lib, **kw)
         out.append((v, doc, metrics))
     return out

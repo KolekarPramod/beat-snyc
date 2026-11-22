@@ -47,12 +47,22 @@ CASES = [
     ("first clip crossfade becomes fade", {"type": "set_transition", "clip_id": "c1", "transition": "crossfade", "duration": 0.3}),
     ("lock", {"type": "set_lock", "clip_id": "c1", "locked": True}),
     ("doc settings", {"type": "set_doc", "fit": "crop", "outro_fade": 2.0, "source_audio_mix": 0.3}),
+    ("doc canvas + smart fit", {"type": "set_doc", "canvas": [1080, 1920], "fit": "smart"}),
+    ("reframe manual position", {"type": "set_reframe", "clip_id": "c2", "x": 0.3, "y": 0.62, "zoom": 1.25}),
+    ("reframe fit override", {"type": "set_reframe", "clip_id": "c1", "fit": "smart", "mode": "auto"}),
+    ("reframe clamps", {"type": "set_reframe", "clip_id": "c3", "mode": "manual", "x": 1.7, "y": -0.2, "zoom": 9}),
+    ("reframe clear fit", {"type": "set_reframe", "clip_id": "c4", "fit": None}),
 ]
 ERRORS = [
     ("split too close to edge", {"type": "split", "clip_id": "c1", "time": 0.05}),
     ("speed out of range", {"type": "set_speed", "clip_id": "c1", "speed": 8.0}),
     ("unknown clip", {"type": "delete", "clip_id": "zz"}),
     ("unknown op", {"type": "explode", "clip_id": "c1"}),
+    ("odd canvas", {"type": "set_doc", "canvas": [1081, 1920]}),
+    ("tiny canvas", {"type": "set_doc", "canvas": [64, 64]}),
+    ("bad reframe mode", {"type": "set_reframe", "clip_id": "c1", "mode": "spin"}),
+    ("bad fit", {"type": "set_reframe", "clip_id": "c1", "fit": "stretch"}),
+    ("bad doc fit", {"type": "set_doc", "fit": "stretch"}),
 ]
 
 

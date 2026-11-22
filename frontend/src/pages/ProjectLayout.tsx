@@ -5,6 +5,7 @@ import { events } from '../services/ws'
 import { activeJobs, useProject } from '../store/projectStore'
 import { ProgressBar, Spinner, StatusBadge } from '../components/ui'
 import { toast } from '../store/toastStore'
+import { aspectLabel } from '../editor/reframe'
 
 const KIND_LABEL: Record<string, string> = {
   'media.process': 'Proxy & thumbnails', 'analysis.video': 'Video analysis', 'analysis.audio': 'Music analysis',
@@ -41,15 +42,26 @@ function JobsIndicator() {
   )
 }
 
+function FormatChip({ project }: { project: import('../services/types').Project }) {
+  const st = project.settings as { canvas?: [number, number]; fps?: number; fit?: string }
+  const c = st.canvas ?? [3840, 2160]
+  return (
+    <span className="chip bg-ink-800 text-slate-300" title="Project output format">
+      {aspectLabel(c[0], c[1])} · {c[0]}×{c[1]} · {st.fps ?? 30} fps{st.fit === 'smart' ? ' · AI reframe' : ''}
+    </span>
+  )
+}
+
 export function ProjectLayout() {
   const { projectId } = useParams()
-  const { project, open, refreshMedia, refreshAudio, refreshJobs, refreshProject, refreshScenes, noteJob } = useProject()
+  const { project, open, refreshMedia, refreshAudio, refreshJobs, refreshProject, refreshScenes, refreshTracks, noteJob } = useProject()
   const debounce = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   useEffect(() => {
     if (!projectId) return
     void open(projectId).catch(() => toast.err('Project not found'))
     void refreshScenes()
+    void refreshTracks()
     const unsub = events.subscribe(projectId)
     const later = (key: string, fn: () => unknown, ms = 400) => {
       clearTimeout(debounce.current[key])
@@ -65,7 +77,10 @@ export function ProjectLayout() {
       if (ev.type === 'media' || ev.type === 'analysis') {
         later('media', refreshMedia)
         if (ev.type === 'analysis' && ev.kind === 'audio') later('audio', refreshAudio)
-        if (ev.type === 'analysis' && ev.kind === 'video') later('scenes', refreshScenes, 1000)
+        if (ev.type === 'analysis' && ev.kind === 'video') {
+          later('scenes', refreshScenes, 1000)
+          later('tracks', refreshTracks, 1500)
+        }
       }
       if (ev.type === 'project') later('project', refreshProject)
     })
@@ -86,6 +101,7 @@ export function ProjectLayout() {
         <div className="flex items-center gap-2">
           <span className="max-w-[14rem] truncate text-sm font-medium text-white">{project?.name ?? '…'}</span>
           {project && <StatusBadge status={project.status} />}
+          {project && <FormatChip project={project} />}
         </div>
         <nav className="flex gap-1">
           {tabs.map(([to, label]) => (

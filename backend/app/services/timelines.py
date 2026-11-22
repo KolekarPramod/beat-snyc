@@ -17,6 +17,37 @@ class GenerationInputError(ValueError):
     pass
 
 
+def generation_options(project: Project, payload: dict) -> dict:
+    """Generator keyword arguments from the project format, AI options and scene exclusions."""
+    from app.editor.canvas import resolve_format
+    from app.editor.styles import ai_params
+
+    settings = project.settings or {}
+    fmt = resolve_format(settings)
+    explicit = fmt["explicit"]  # legacy projects keep the preset's canvas (e.g. vertical "reels")
+    ai_opts = payload.get("ai") if payload.get("ai") is not None else settings.get("ai")
+    return {
+        "fps": int(payload.get("fps") or fmt["fps"]),
+        "canvas": fmt["canvas"] if explicit else None,
+        "fit": fmt["fit"] if explicit else None,
+        "excluded_scenes": set(settings.get("excluded_scenes") or []),
+        "common_params": ai_params(ai_opts),
+    }
+
+
+def subject_tracks(db: Session, project_id: str, media_ids: set[str] | None = None) -> dict[str, dict]:
+    """media_id -> AI reframe subject track {t, x, y} for analyzed clips."""
+    rows = db.scalars(select(VideoAnalysis).where(VideoAnalysis.project_id == project_id, VideoAnalysis.status == "done")).all()
+    out = {}
+    for va in rows:
+        if media_ids is not None and va.media_id not in media_ids:
+            continue
+        sub = (va.result or {}).get("subject") or {}
+        if sub.get("t"):
+            out[va.media_id] = {"t": sub["t"], "x": sub["x"], "y": sub["y"]}
+    return out
+
+
 def get_timeline(db: Session, project: Project) -> Timeline | None:
     return db.scalars(select(Timeline).where(Timeline.project_id == project.id)).first()
 

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-BeatSync Editor: upload clips + one music track → three auto-generated beat-synced edits (Cinematic / Balanced / Energetic) → refine in a timeline editor → export a validated 4K MP4. Runs natively on one Ubuntu host for testers on a LAN. No Docker/Postgres/Redis/Celery: FastAPI + SQLite + a SQLite-backed job queue + FFmpeg. `README.md` is detailed and authoritative for user-facing behavior, security model and storage layout.
+BeatSync Editor: create a project in any aspect ratio/resolution → upload clips + one music track → three auto-generated beat-synced edits (Cinematic / Balanced / Energetic, optionally with AI editing) → refine in a timeline editor (with AI auto reframe) → export a validated MP4 (up to 4K). Runs natively on one Ubuntu host for testers on a LAN. No Docker/Postgres/Redis/Celery: FastAPI + SQLite + a SQLite-backed job queue + FFmpeg. `README.md` is detailed and authoritative for user-facing behavior, security model and storage layout.
 
 ## Commands
 
@@ -40,8 +40,12 @@ Two processes share the SQLite DB (`storage/db/beatsync.db`, WAL, `BEGIN IMMEDIA
 **Pipeline / engines:**
 - `app/video/`: probe (validated by content), 360p+720p proxies in a single decode, scenes (PySceneDetect), OpenCV metrics. After proxy creation, analysis and previews use proxies only. Originals are read only to make proxies and for the final export.
 - `app/audio/`: librosa beats/BPM, downbeats, energy, sections, waveform peaks (madmom is deliberately not used).
-- `app/editor/`: `cut_points.py` → `scoring.py` → beam search in `generator.py`, with presets in `styles.py`. Regeneration preserves clips that are locked or edited.
-- `app/rendering/`: `planner.py` (frame-exact pieces) → `encoder.py`/`hwcaps.py` (NVENC probe, with CPU x264/x265 fallback that also kicks in mid-render) → concat without re-encode → music mux → `validate.py` (ffprobe). Pieces are checkpointed so renders resume after a crash or stop.
+- `app/video/reframe.py` (AI auto reframe): `SubjectDetector` runs inside `metrics.sample_metrics` (same decode pass); `build_track` stores a smoothed per-scene path `{t,x,y}` (normalized, upright frame) in the video analysis as `result["subject"]`. `activity.py` stores clip-audio loudness/silence as `result["audio_activity"]`. Older analyses lack both keys; every consumer must degrade gracefully (centered framing, no silence data).
+- `app/editor/`: `cut_points.py` → `scoring.py` → beam search in `generator.py`, with presets in `styles.py`. Regeneration preserves clips that are locked or edited. `ai.py` (scene ranking/selection, highlights, silence, beat intensity) is driven by preset fields (`scene_keep`, `w_rank`, `w_highlight`, `w_intensity`, `avoid_silence`, `trim_silence`) that default to **off**; user-facing switches (`ai` options, saved in `project.settings["ai"]`) are mapped by `styles.ai_params`. Silence avoidance works by passing silent ranges to `place_window` as "used" footage.
+- `app/editor/canvas.py` is the single source of truth for formats (aspect × tier → canvas, validation, export/preview sizes). `frontend/src/editor/reframe.ts` (`scaleToTier`, `smartBox`) mirrors it; both are checked against `backend/tests/fixtures/canvas_dims.json` – regenerate that file if dimension logic changes.
+- `app/rendering/`: `planner.py` (frame-exact pieces; each `Source` carries its fit and, for `fit == "smart"`, crop keyframes in piece time – part of the checkpoint key) → `encoder.py`/`hwcaps.py` (NVENC probe, with CPU x264/x265 fallback that also kicks in mid-render) → concat without re-encode → music mux → `validate.py` (ffprobe). Pieces are checkpointed so renders resume after a crash or stop.
+
+**Project format.** `project.settings` holds `canvas`, `aspect`, `resolution`, `fps`, `fit` (set by the New Project wizard / `POST /api/projects`). `tl_svc.generation_options` feeds them to the generator; projects without `settings.canvas` (created before formats existed) keep using the preset's canvas. Saving a timeline whose canvas changed updates the project format (`project_svc.sync_format`).
 
 **Timeline document** (JSON, versioned in `timelines`/`timeline_versions`, managed by `services/timelines.py`) is the single source of truth. The main track is magnetic: no gaps, `start` is derived from order, and `duration = (src_out − src_in) / speed`. Saves use optimistic concurrency through `base_revision` (409 on conflict). Autosaves within 2 minutes coalesce into one version.
 

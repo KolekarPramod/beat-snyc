@@ -6,6 +6,8 @@ import { errMsg, fmtDate } from '../services/format'
 import { toast } from '../store/toastStore'
 import { useAuth } from '../store/authStore'
 import { Empty, QR, Spinner, StatusBadge } from '../components/ui'
+import { NewProjectWizard } from '../components/NewProjectWizard'
+import { aspectLabel } from '../editor/reframe'
 
 function nextStep(p: Project): string {
   if (p.status === 'empty' || p.status === 'needs_media') return 'upload'
@@ -15,7 +17,7 @@ function nextStep(p: Project): string {
 
 export function DashboardPage() {
   const [projects, setProjects] = useState<Project[] | null>(null)
-  const [name, setName] = useState('')
+  const [wizard, setWizard] = useState(false)
   const [access, setAccess] = useState<{ local: string; lan: string[] } | null>(null)
   const user = useAuth((s) => s.user)
   const nav = useNavigate()
@@ -26,15 +28,6 @@ export function DashboardPage() {
     api.access().then((r) => setAccess(r.urls)).catch(() => undefined)
   }, [])
 
-  async function create(e: React.FormEvent) {
-    e.preventDefault()
-    try {
-      const { project } = await api.createProject(name.trim() || 'Untitled project')
-      nav(`/projects/${project.id}/upload`)
-    } catch (ex) {
-      toast.err(errMsg(ex))
-    }
-  }
 
   async function rename(p: Project) {
     const n = prompt('Rename project', p.name)
@@ -61,10 +54,7 @@ export function DashboardPage() {
           <h1 className="text-xl font-semibold text-white">Your projects</h1>
           <p className="text-sm text-slate-400">Signed in as {user?.username}. Your projects are private to your account.</p>
         </div>
-        <form onSubmit={create} className="flex gap-2">
-          <input className="input w-56" placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
-          <button className="btn-primary">Create</button>
-        </form>
+        <button className="btn-primary" onClick={() => setWizard(true)}>+ New project</button>
       </div>
 
       {projects === null ? <Spinner /> : projects.length === 0 ? (
@@ -83,6 +73,7 @@ export function DashboardPage() {
                   <StatusBadge status={p.status} />
                 </div>
                 <div className="text-xs text-slate-400">
+                  {(() => { const c = (p.settings as { canvas?: [number, number] }).canvas ?? [3840, 2160]; return `${aspectLabel(c[0], c[1])} ${c[0]}×${c[1]} · ` })()}
                   {p.summary?.videos ?? 0} clips · {p.summary?.music ? 'music ✓' : 'no music'}
                   {p.summary?.bpm ? ` · ${p.summary.bpm.toFixed(1)} BPM` : ''} · updated {fmtDate(p.updated_at)}
                 </div>
@@ -96,6 +87,8 @@ export function DashboardPage() {
           ))}
         </div>
       )}
+
+      <NewProjectWizard open={wizard} onClose={() => setWizard(false)} onCreated={(id) => { setWizard(false); nav(`/projects/${id}/upload`) }} />
 
       {access && access.lan.length > 0 && (
         <div className="panel flex flex-wrap items-center gap-4 p-4">

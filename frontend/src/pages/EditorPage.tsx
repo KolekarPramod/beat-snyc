@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../services/api'
 import type { Preset, Render } from '../services/types'
+import { isEditClip } from '../services/types'
 import { errMsg, fmtTime } from '../services/format'
 import { events } from '../services/ws'
-import { projectAi, useProject } from '../store/projectStore'
+import { projectAi, projectEdit, useProject } from '../store/projectStore'
 import { setTimelineErrorHandler, useTimeline, type SaveState } from '../store/timelineStore'
 import { toast } from '../store/toastStore'
 import { Empty, Modal, Spinner } from '../components/ui'
@@ -36,7 +37,7 @@ export function EditorPage() {
   const [renders, setRenders] = useState<Render[]>([])
   const [previewQ, setPreviewQ] = useState(540)
 
-  const videos = useMemo(() => media.filter((m) => m.kind === 'video'), [media])
+  const videos = useMemo(() => media.filter(isEditClip), [media])
   const mediaById = useMemo(() => Object.fromEntries(media.map((m) => [m.id, m])), [media])
   const mediaIndex = useMemo(() => Object.fromEntries(videos.map((m, i) => [m.id, i])), [videos])
   const mediaNames = useMemo(() => Object.fromEntries(videos.map((m) => [m.id, m.filename])), [videos])
@@ -84,6 +85,11 @@ export function EditorPage() {
       }
     }
     if (ev.type === 'render' || (ev.type === 'job' && ev.kind?.startsWith('render') && ev.status !== 'running')) loadRenders()
+    if (ev.type === 'render' && ev.status === 'done' && ev.saved_as) toast.ok(`Export finished and saved to result/${ev.saved_as}`)
+    if (ev.type === 'timeline' && ev.reason === 'music') {
+      void useTimeline.getState().load(projectId!)
+      toast.info('The music was replaced – the edit now plays the new song. Regenerate to cut on its beats.')
+    }
   }), [projectId, regenJob, loadRenders])
 
   // warn before leaving with unsaved changes
@@ -142,7 +148,8 @@ export function EditorPage() {
     if (!projectId) return
     try {
       await tl.save({ autosave: false, label: 'Before regenerate' })
-      const r = await api.generate(projectId, { preset, fps: doc?.fps ?? 30, preserve_locked: keepLocked, preserve_edited: keepEdited, ai: projectAi(useProject.getState().project) })
+      const p = useProject.getState().project
+      const r = await api.generate(projectId, { preset, fps: doc?.fps ?? 30, preserve_locked: keepLocked, preserve_edited: keepEdited, ai: projectAi(p), edit: projectEdit(p) })
       setRegenJob(r.job.id)
       toast.info(`Regenerating (${preset})${keepLocked || keepEdited ? ' – keeping your locked/edited clips' : ''}…`)
     } catch (e) {
@@ -271,7 +278,7 @@ export function EditorPage() {
           <div className="border-t border-ink-700 pt-3"><RenderList projectId={projectId} renders={renders} onChange={loadRenders} /></div>
         </div>
       </Modal>
-      <Modal open={modal === 'ai'} onClose={() => setModal(null)} title="AI editing" wide>
+      <Modal open={modal === 'ai'} onClose={() => setModal(null)} title="AI editing, video length & duplicates" wide>
         <AiPanel projectId={projectId} onRegenerate={() => { setModal(null); void regenerate() }} />
       </Modal>
       <Modal open={modal === 'history'} onClose={() => setModal(null)} title="Timeline history">

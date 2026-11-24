@@ -40,6 +40,26 @@ class Settings(BaseSettings):
     max_clips_per_project: int = 150
     default_quota_gb: float = 50.0
     upload_expiry_hours: int = 48
+    # AI Smart Clip Extractor: long source videos (imported only to extract clips from)
+    max_source_upload_bytes: int = 32 * 1024 * 1024 * 1024
+    max_sources_per_project: int = 20
+    # clips exported by the extractor have their own cap (a long video easily yields hundreds of scenes);
+    # max_clips_per_project only limits clips uploaded by hand
+    max_extracted_clips_per_project: int = 2000
+    # "Download MP4" of an export also keeps a timestamped copy here on the server
+    # ("" = <repo>/result, "off" = disabled)
+    result_dir: str = ""
+    # music import from YouTube (yt-dlp, audio only)
+    youtube_import: bool = True
+    youtube_max_minutes: int = 20
+    youtube_max_mb: int = 200
+    youtube_timeout_s: int = 900
+    ytdlp_js_runtime: str = ""  # "" = auto (deno / node on PATH or nvm), "none", or e.g. "node:/usr/bin/node"
+    # optional COCO object detector (OpenCV DNN, YOLOX ONNX – scripts/fetch_models.sh); empty = <storage>/models/yolox_s.onnx
+    object_model: str = ""
+    # "Save all" button of the clip extractor copies finished clips to <dir>/<source name>/ on this server
+    # ("" = <repo>/data/extracted_clips, "off" = disabled)
+    extract_save_dir: str = ""
 
     # Job queue concurrency (never unlimited)
     media_concurrency: int = 3

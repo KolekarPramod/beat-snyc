@@ -18,15 +18,19 @@ class GenerationInputError(ValueError):
 
 
 def generation_options(project: Project, payload: dict) -> dict:
-    """Generator keyword arguments from the project format, AI options and scene exclusions."""
+    """Generator keyword arguments from the project format, AI / edit options and scene exclusions."""
     from app.editor.canvas import resolve_format
+    from app.editor.coverage import clean_edit
     from app.editor.styles import ai_params
 
     settings = project.settings or {}
     fmt = resolve_format(settings)
     explicit = fmt["explicit"]  # legacy projects keep the preset's canvas (e.g. vertical "reels")
     ai_opts = payload.get("ai") if payload.get("ai") is not None else settings.get("ai")
+    edit = clean_edit(payload.get("edit") if payload.get("edit") is not None else settings.get("edit"))
     return {
+        "duration_mode": edit["duration_mode"],
+        "dedupe": edit["dedupe"],
         "fps": int(payload.get("fps") or fmt["fps"]),
         "canvas": fmt["canvas"] if explicit else None,
         "fit": fmt["fit"] if explicit else None,
@@ -96,6 +100,32 @@ def media_durations(db: Session, project: Project) -> tuple[dict[str, float], se
     return vids, music
 
 
+def with_current_music(doc: dict, music: set[str]) -> dict:
+    """An edit whose music track was replaced (one track per project) follows the project's current track."""
+    audio = doc.get("audio") or {}
+    if audio.get("media_id") and audio["media_id"] not in music and len(music) == 1:
+        return {**doc, "audio": {**audio, "media_id": next(iter(music))}}
+    return doc
+
+
+def switch_music(db: Session, project: Project, music_id: str) -> bool:
+    """After the music is replaced: point the current edit at the new track (a new version, so History keeps the old)."""
+    cur = current_version(db, project)
+    if cur is None:
+        return False
+    doc = cur[1].document or {}
+    audio = doc.get("audio") or {}
+    if not audio.get("media_id") or audio["media_id"] == music_id:
+        return False
+    v = add_version(db, project, {**doc, "audio": {**audio, "media_id": music_id}}, "manual",
+                    label="Music replaced – regenerate to cut on the new beats")
+    from app.jobs import queue
+
+    queue.add_event(db, project.user_id, project.id, {"type": "timeline", "status": "updated", "version": v.number,
+                                                      "reason": "music"})
+    return True
+
+
 def current_music(db: Session, project: Project) -> MediaFile | None:
     return db.scalars(select(MediaFile).where(MediaFile.project_id == project.id, MediaFile.kind == "audio",
                                               MediaFile.status != "failed").order_by(MediaFile.created_at.desc())).first()
@@ -117,12 +147,19 @@ def generation_inputs(db: Session, project: Project) -> tuple[dict, str, MediaFi
     if aa is None or aa.status != "done":
         raise GenerationInputError("Music analysis is not finished yet")
     videos = db.scalars(select(MediaFile).where(MediaFile.project_id == project.id, MediaFile.kind == "video",
+                                                MediaFile.role != "source",  # clip-extractor sources never enter an edit
                                                 MediaFile.status != "failed").order_by(MediaFile.sort_index, MediaFile.created_at)).all()
     if not videos:
-        raise GenerationInputError("Upload video clips first")
+        raise GenerationInputError("Upload video clips or photos first")
+    off = set((project.settings or {}).get("excluded_clips") or [])  # "Use in edit" unticked
+    videos = [v for v in videos if v.id not in off]
+    if not videos:
+        raise GenerationInputError("All clips are switched off – tick “Use in edit” for at least one clip")
     analyses = {a.media_id: a for a in db.scalars(select(VideoAnalysis).where(VideoAnalysis.project_id == project.id)).all()}
     pending = [v.filename for v in videos if v.id not in analyses or analyses[v.id].status != "done"]
     if pending:
         raise GenerationInputError(f"{len(pending)} clip(s) are still being analyzed")
-    clips = [{"media_id": v.id, "duration": float(v.meta.get("duration") or 0.0), "analysis": analyses[v.id].result} for v in videos]
+    clips = [{"media_id": v.id, "duration": float(v.meta.get("duration") or 0.0), "analysis": analyses[v.id].result,
+              "name": v.filename, "still": bool((v.meta or {}).get("still")),
+              "meta": {"creation_time": (v.meta or {}).get("creation_time") or ""}} for v in videos]
     return dict(aa.result), aa.id, music, clips

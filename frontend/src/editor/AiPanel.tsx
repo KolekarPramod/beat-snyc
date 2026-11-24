@@ -6,6 +6,7 @@ import { projectAi, useProject } from '../store/projectStore'
 import { useTimeline } from '../store/timelineStore'
 import { toast } from '../store/toastStore'
 import { Spinner } from '../components/ui'
+import { CoverageNote, EditOptionsPanel } from './EditOptions'
 
 const SWITCHES: [keyof AiOptions, string, string][] = [
   ['scene_selection', 'Scene selection', 'Keep only the best-ranked scenes (and never the ones you switch off below)'],
@@ -117,6 +118,11 @@ export function AiPanel({ projectId, onRegenerate }: { projectId: string; onRege
   return (
     <div className="space-y-4">
       <section className="space-y-2">
+        <div className="label">Video length & duplicates for the next generation</div>
+        <EditOptionsPanel />
+      </section>
+
+      <section className="space-y-2 border-t border-ink-700 pt-3">
         <div className="label">AI editing for the next generation</div>
         <AiSwitches />
         {onRegenerate && <button className="btn-primary btn-sm" onClick={onRegenerate}>⟳ Regenerate with these settings</button>}
@@ -128,6 +134,7 @@ export function AiPanel({ projectId, onRegenerate }: { projectId: string; onRege
           <div className="flex flex-wrap gap-2">
             <button className="btn-ghost btn-sm" disabled={busy} onClick={removeSilence}>🔇 Remove silent moments</button>
           </div>
+          <CoverageNote doc={tl.doc} />
           {tl.doc.ai?.music_trim && <div className="text-xs text-slate-400">Song silence trimmed: {tl.doc.ai.music_trim.lead.toFixed(2)}s at the start, {tl.doc.ai.music_trim.trail.toFixed(2)}s at the end.</div>}
           {tl.doc.metrics?.highlights_used !== undefined && (
             <div className="text-xs text-slate-400">This edit uses {tl.doc.metrics.highlights_used} highlight(s); {tl.doc.metrics.silent_seconds?.toFixed(1)}s of silent clip audio.</div>

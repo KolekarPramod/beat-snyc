@@ -173,7 +173,7 @@ def render_timeline(
     run_ffmpeg(
         mux_command(vlist, inp.music_path, src_audio, tmp_out, duration=plan.duration,
                     music_offset=float(audio.get("offset") or 0.0), gain=float(audio.get("gain", 1.0) or 1.0),
-                    mix=mix, outro_fade=float(doc.get("outro_fade") or 0.0)),
+                    mix=mix, outro_fade=float(doc.get("outro_fade") or 0.0), loop=bool(audio.get("loop"))),
         timeout=1800, on_start=on_pid, check_paths=[tmp_out],
     )
     probe = validate_output(tmp_out, width=s.width, height=s.height, fps=s.fps, codec=s.codec,

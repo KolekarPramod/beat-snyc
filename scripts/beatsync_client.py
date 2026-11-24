@@ -37,10 +37,12 @@ class Client:
     def create_project(self, name: str) -> str:
         return self.ok(self.post("/api/projects", {"name": name}))["project"]["id"]
 
-    def upload(self, pid: str, path: Path, kind: str, interrupt_after: int | None = None) -> dict:
+    def upload(self, pid: str, path: Path, kind: str, interrupt_after: int | None = None, role: str = "clip",
+               progress=None) -> dict:  # type: ignore[no-untyped-def]
         size = path.stat().st_size
         key = f"{path.name}:{size}:{int(path.stat().st_mtime)}"
-        up = self.ok(self.post(f"/api/projects/{pid}/uploads", {"filename": path.name, "size": size, "kind": kind, "client_key": key}))["upload"]
+        up = self.ok(self.post(f"/api/projects/{pid}/uploads", {"filename": path.name, "size": size, "kind": kind,
+                                                                 "client_key": key, "role": role}))["upload"]
         cs = up["chunk_size"]
         with open(path, "rb") as fh:
             for n in range(up["total_chunks"]):
@@ -61,6 +63,8 @@ class Client:
                     time.sleep(1 + attempt)
                 else:
                     raise RuntimeError(f"chunk {n} failed: {r.status_code} {r.text}")
+                if progress:
+                    progress(n + 1, up["total_chunks"])
         return self.ok(self.post(f"/api/uploads/{up['id']}/complete"))["media"]
 
     def wait_jobs(self, pid: str, timeout: float = 3600, label: str = "", poll: float = 2.0) -> None:

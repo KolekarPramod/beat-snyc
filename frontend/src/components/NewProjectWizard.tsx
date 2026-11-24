@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api } from '../services/api'
-import type { AiOptions, FitMode, FormatCatalog } from '../services/types'
+import type { AiOptions, EditOptions, FitMode, FormatCatalog } from '../services/types'
 import { errMsg } from '../services/format'
-import { DEFAULT_AI } from '../store/projectStore'
+import { DEFAULT_AI, DEFAULT_EDIT } from '../store/projectStore'
+import { EditModeFields } from '../editor/EditOptions'
 import { toast } from '../store/toastStore'
 import { Modal, Spinner } from './ui'
 
@@ -37,6 +38,7 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
   const [fps, setFps] = useState(30)
   const [fit, setFit] = useState<FitMode>('smart')
   const [ai, setAi] = useState<AiOptions>({ ...DEFAULT_AI })
+  const [edit, setEdit] = useState<EditOptions>({ ...DEFAULT_EDIT })
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
   async function create() {
     setBusy(true)
     try {
-      const { project } = await api.createProject(name.trim() || 'Untitled project', { aspect, resolution, fps, fit, ai })
+      const { project } = await api.createProject(name.trim() || 'Untitled project', { aspect, resolution, fps, fit, ai, edit })
       onCreated(project.id)
     } catch (e) {
       toast.err(errMsg(e))
@@ -80,8 +82,9 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
               {cat.aspects.map((a) => (
                 <button key={a.id} type="button" onClick={() => setAspect(a.id)} aria-pressed={aspect === a.id}
                   className={`rounded-md border p-2 text-left transition ${aspect === a.id ? 'border-accent bg-accent/10' : 'border-ink-600 hover:border-ink-500'}`}>
-                  <AspectShape ratio={a.ratio} active={aspect === a.id} />
-                  <div className="text-sm font-medium text-slate-100">{a.id}</div>
+                  {a.ratio ? <AspectShape ratio={a.ratio} active={aspect === a.id} />
+                    : <div className={`flex h-12 items-center justify-center text-2xl ${aspect === a.id ? 'text-accent' : 'text-slate-500'}`}>⤢</div>}
+                  <div className="text-sm font-medium text-slate-100">{a.ratio ? a.id : 'Original'}</div>
                   <div className="text-[11px] text-slate-400">{a.label}</div>
                 </button>
               ))}
@@ -100,7 +103,7 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
               <select className="input mt-1" value={resolution} onChange={(e) => setResolution(e.target.value)}>
                 {cat.resolutions.map((r) => {
                   const d = cat.aspects.find((a) => a.id === aspect)?.dims[r.id]
-                  return <option key={r.id} value={r.id}>{r.label}{d ? ` — ${d[0]}×${d[1]}` : ''}</option>
+                  return <option key={r.id} value={r.id}>{r.label}{d ? ` — ${d[0]}×${d[1]}` : aspect === 'original' ? ' — original aspect of your clips' : ''}</option>
                 })}
               </select>
             </label>
@@ -123,6 +126,10 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
             </div>
           </div>
           <div>
+            <span className="label">Video length & duplicates (can be changed later)</span>
+            <div className="mt-1"><EditModeFields value={edit} onChange={setEdit} /></div>
+          </div>
+          <div>
             <span className="label">AI editing (can be changed later)</span>
             <div className="mt-1 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               {AI_LABELS.map(([k, label, desc]) => (
@@ -134,7 +141,7 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
             </div>
           </div>
           <div className="rounded-md bg-ink-900 p-2 text-xs text-slate-300">
-            {name.trim() || 'Untitled project'} · {aspect} · {dims ? `${dims[0]}×${dims[1]}` : resolution} · {fps} fps · {cat.fits.find((f) => f.id === fit)?.label}
+            {name.trim() || 'Untitled project'} · {aspect} · {dims ? `${dims[0]}×${dims[1]}` : resolution} · {fps} fps · {cat.fits.find((f) => f.id === fit)?.label} · {edit.duration_mode === 'videos' ? 'all videos' : 'complete audio'}{edit.dedupe ? ' · no duplicates' : ''}
           </div>
           <div className="flex justify-between gap-2">
             <button className="btn-ghost" onClick={() => setStep(0)}>Back</button>
@@ -142,6 +149,49 @@ export function NewProjectWizard({ open, onClose, onCreated }: { open: boolean; 
           </div>
         </div>
       )}
+    </Modal>
+  )
+}
+
+/** Project for the AI Smart Clip Extractor: only a name is needed. Extracted clips keep the source's own
+ *  resolution, frame rate and shape; output/AI-edit settings only matter for a later beat-synced edit, so the
+ *  project starts with "Original" aspect (follows the clips) and the defaults – all changeable later. */
+export function ExtractProjectDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: string) => void }) {
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => { if (open) setName('') }, [open])
+
+  async function create() {
+    setBusy(true)
+    try {
+      const { project } = await api.createProject(name.trim() || 'Extracted clips', { aspect: 'original' })
+      onCreated(project.id)
+    } catch (e) {
+      toast.err(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open={open} onClose={onClose} title="Extract clips from a long video">
+      <div className="space-y-4">
+        <label className="block">
+          <span className="label">Project name</span>
+          <input className="input mt-1" autoFocus placeholder="Wedding highlights" value={name} maxLength={200}
+            onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !busy && create()} />
+        </label>
+        <p className="text-xs text-slate-400">
+          Next you import the long video, and AI finds the best short clips. Clips are exported at the source's original
+          quality, resolution, frame rate and aspect ratio – no other settings needed. If you later make a beat-synced
+          edit from them, its format can be set then.
+        </p>
+        <div className="flex justify-end gap-2">
+          <button className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="btn-primary" disabled={busy} onClick={create}>{busy ? 'Creating…' : 'Continue →'}</button>
+        </div>
+      </div>
     </Modal>
   )
 }

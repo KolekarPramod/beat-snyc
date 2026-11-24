@@ -22,10 +22,11 @@ class UploadInit(BaseModel):
     size: int = Field(gt=0)
     kind: str = Field(pattern="^(video|audio)$")
     client_key: str = Field(default="", max_length=512)
+    role: str = Field(default="clip", pattern="^(clip|source)$")  # source: long video for the clip extractor
 
 
 def upload_out(up: UploadSession) -> dict:
-    return {"id": up.id, "project_id": up.project_id, "kind": up.kind, "filename": up.filename, "size": up.size_bytes,
+    return {"id": up.id, "project_id": up.project_id, "kind": up.kind, "role": up.role, "filename": up.filename, "size": up.size_bytes,
             "chunk_size": up.chunk_size, "total_chunks": up.total_chunks, "received": up.received or [],
             "status": up.status, "media_id": up.media_id, "client_key": up.client_key, "expires_at": iso(up.expires_at)}
 
@@ -41,7 +42,7 @@ def init_upload(body: UploadInit, user: User = Depends(current_user), project: P
     used = up_svc.disk_usage_bytes(user.id)  # filesystem walk outside any transaction
     try:
         up = up_svc.init_upload(db, user, project, filename=body.filename, size=body.size, kind=body.kind,
-                                client_key=body.client_key, disk_used=used)
+                                client_key=body.client_key, disk_used=used, role=body.role)
     except up_svc.UploadError as e:
         raise _err(e) from e
     db.commit()

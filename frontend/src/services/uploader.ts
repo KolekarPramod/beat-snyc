@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { api, ApiError } from './api'
-import type { MediaItem } from './types'
+import type { MediaItem, MediaRole } from './types'
 
 export type UploadStatus = 'queued' | 'uploading' | 'finishing' | 'done' | 'error' | 'cancelled'
 
@@ -9,6 +9,7 @@ export interface UploadItem {
   projectId: string
   file: File
   kind: 'video' | 'audio'
+  role: MediaRole
   status: UploadStatus
   progress: number
   error?: string
@@ -36,7 +37,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 interface UploadState {
   items: Record<string, UploadItem>
-  add: (projectId: string, files: File[], kind: 'video' | 'audio', onDone?: (m: MediaItem) => void) => void
+  add: (projectId: string, files: File[], kind: 'video' | 'audio', onDone?: (m: MediaItem) => void, role?: MediaRole) => void
   cancel: (key: string) => void
   clearFinished: (projectId: string) => void
 }
@@ -54,7 +55,7 @@ export const useUploads = create<UploadState>((set, get) => {
     try {
       update(item.key, { status: 'uploading', error: undefined })
       const { upload } = await api.initUpload(item.projectId, {
-        filename: item.file.name, size: item.file.size, kind: item.kind, client_key: clientKey(item.file),
+        filename: item.file.name, size: item.file.size, kind: item.kind, client_key: clientKey(item.file), role: item.role,
       })
       const todo = missingChunks(upload.total_chunks, upload.received)
       let done = upload.total_chunks - todo.length
@@ -105,12 +106,12 @@ export const useUploads = create<UploadState>((set, get) => {
 
   return {
     items: {},
-    add(projectId, files, kind, onDone) {
+    add(projectId, files, kind, onDone, role = 'clip') {
       const next = { ...get().items }
       for (const f of files) {
-        const key = `${projectId}|${clientKey(f)}`
+        const key = `${projectId}|${role}|${clientKey(f)}`
         if (next[key] && ['queued', 'uploading', 'finishing'].includes(next[key].status)) continue
-        next[key] = { key, projectId, file: f, kind, status: 'queued', progress: 0 }
+        next[key] = { key, projectId, file: f, kind, role, status: 'queued', progress: 0 }
         if (onDone) callbacks.set(key, onDone)
       }
       set({ items: next })

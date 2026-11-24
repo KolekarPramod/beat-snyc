@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, urls } from '../services/api'
 import type { Candidate, Job, Render } from '../services/types'
+import { isEditClip } from '../services/types'
 import { errMsg, fmtTime, pct, VARIANT_LABEL } from '../services/format'
 import { events } from '../services/ws'
-import { projectAi, useProject } from '../store/projectStore'
+import { projectAi, projectEdit, useProject } from '../store/projectStore'
 import { useTimeline } from '../store/timelineStore'
 import { toast } from '../store/toastStore'
 import { MiniTimeline } from '../components/AudioViews'
@@ -12,6 +13,7 @@ import { FeedbackForm } from '../components/FeedbackForm'
 import { Empty, ProgressBar, Spinner } from '../components/ui'
 import { PreviewPlayer, type PreviewQuality } from '../editor/PreviewPlayer'
 import { AiSwitches } from '../editor/AiPanel'
+import { CoverageNote, EditOptionsPanel } from '../editor/EditOptions'
 
 const DESCRIPTIONS: Record<string, string> = {
   cinematic: 'Long smooth shots, crossfades on phrase changes, calmer footage.',
@@ -33,7 +35,7 @@ export function ComparePage() {
   const [renders, setRenders] = useState<Record<string, Render>>({})
   const [preserve, setPreserve] = useState(true)
   const [loading, setLoading] = useState(true)
-  const mediaIndex = useMemo(() => Object.fromEntries(media.filter((m) => m.kind === 'video').map((m, i) => [m.id, i])), [media])
+  const mediaIndex = useMemo(() => Object.fromEntries(media.filter(isEditClip).map((m, i) => [m.id, i])), [media])
 
   const load = useCallback(async () => {
     if (!projectId) return
@@ -60,7 +62,8 @@ export function ComparePage() {
     if (!projectId) return
     try {
       const fps = Number((project?.settings as { fps?: number } | undefined)?.fps) || 30
-      const r = await api.generateCandidates(projectId, { fps, preserve_locked: preserve, preserve_edited: preserve, ai: projectAi(useProject.getState().project) })
+      const p = useProject.getState().project
+      const r = await api.generateCandidates(projectId, { fps, preserve_locked: preserve, preserve_edited: preserve, ai: projectAi(p), edit: projectEdit(p) })
       setPending(r.job)
       toast.info('Generating three alternative edits…')
     } catch (e) {
@@ -108,6 +111,11 @@ export function ComparePage() {
           <button className="btn-primary" onClick={generate} disabled={!!pending}>{cands.length ? 'Regenerate alternatives' : 'Generate alternatives'}</button>
         </div>
       </div>
+
+      <section className="panel space-y-2 p-3">
+        <div className="text-sm text-slate-200">🎬 Video length & duplicates <span className="text-xs text-slate-500">– saved with the project, used for every generated edit</span></div>
+        <EditOptionsPanel />
+      </section>
 
       <details className="panel p-3">
         <summary className="cursor-pointer text-sm text-slate-200">✨ AI editing options <span className="text-xs text-slate-500">– scene selection, highlights, ranking, beat intensity, silence removal</span></summary>
@@ -169,6 +177,7 @@ export function ComparePage() {
                   <div className="text-[11px] text-slate-500">{m.transitions} transitions · shots {m.min_shot.toFixed(2)}–{m.max_shot.toFixed(2)}s · {fmtTime(m.duration)}
                     {m.highlights_used !== undefined && ` · ★ ${m.highlights_used} highlights · ${m.silent_seconds?.toFixed(1)}s silent audio`}
                     {c.document.ai?.scene_selection && ` · ${c.document.ai.scene_selection.scenes_kept}/${c.document.ai.scene_selection.scenes_total} scenes`}</div>
+                  <CoverageNote doc={c.document} />
 
                   <div className="rounded-md bg-ink-900 p-2">
                     {!rnd ? (

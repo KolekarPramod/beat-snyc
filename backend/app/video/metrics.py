@@ -7,6 +7,7 @@ Samples ~``sample_fps`` frames/s from the (already upright) proxy and computes:
 * brightness / contrast – mean / std of luma
 * hist     – normalized HSV histogram (8x4x4 = 128 bins)
 * subjects – AI reframe subject detections (faces / people / motion / saliency)
+* tiny     – 16x9 grayscale thumbnail (clip extractor duplicate matching)
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 HIST_BINS = (8, 4, 4)
+TINY_SIZE = (16, 9)
 
 
 @dataclass
@@ -32,6 +34,7 @@ class FrameSamples:
     contrast: list[float] = field(default_factory=list)
     hists: list[np.ndarray] = field(default_factory=list)
     subjects: list = field(default_factory=list)  # reframe.Subject per sample
+    tiny: list[np.ndarray] = field(default_factory=list)  # TINY_SIZE uint8 grayscale per sample
     frames_for_thumbs: dict[int, np.ndarray] = field(default_factory=dict)
 
 
@@ -89,6 +92,7 @@ def sample_metrics(
                     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
                     hist = cv2.calcHist([hsv], [0, 1, 2], None, list(HIST_BINS), [0, 180, 0, 256, 0, 256]).flatten()
                     out.hists.append((hist / (hist.sum() + 1e-9)).astype(np.float32))
+                    out.tiny.append(cv2.resize(gray, TINY_SIZE, interpolation=cv2.INTER_AREA))
                     flow_small = cv2.resize(gray, (width // 2, max(2, gray.shape[0] // 2)), interpolation=cv2.INTER_AREA)
                     flow = None
                     if prev_small is not None and prev_small.shape == flow_small.shape:

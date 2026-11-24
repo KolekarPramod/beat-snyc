@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, urls } from '../services/api'
 import type { Clip, FitMode, MediaItem, Render, Scene, TransitionType, Version } from '../services/types'
+import { isEditClip } from '../services/types'
 import { colorFor, errMsg, fmtBytes, fmtDate, fmtTime } from '../services/format'
 import { useTimeline } from '../store/timelineStore'
 import { useProject } from '../store/projectStore'
@@ -78,7 +79,7 @@ function FormatControls() {
       const r = await api.convertAspect(projectId, { aspect, reframe, base_revision: useTimeline.getState().revision })
       if (r.version.document) useTimeline.getState().replaceFromServer(r.version.document, r.revision, r.version.number)
       void refreshProject()
-      toast.ok(`Converted to ${aspect}${reframe ? ' with AI auto reframe' : ''} – the previous format is in History`)
+      toast.ok(`Converted to ${aspect === 'original' ? 'the original aspect ratio' : aspect}${reframe ? ' with AI auto reframe' : ''} – the previous format is in History`)
       setAspect('')
     } catch (e) {
       toast.err(errMsg(e))
@@ -93,6 +94,7 @@ function FormatControls() {
       <div className="flex gap-2">
         <select className="input flex-1" value={aspect} onChange={(e) => setAspect(e.target.value)} aria-label="Convert aspect ratio">
           <option value="">Convert to…</option>
+          <option value="original">Original (match the footage)</option>
           {ASPECTS.filter((a) => a !== cur).map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
         <button className="btn-ghost" disabled={!aspect || busy} onClick={convert}>{busy ? '…' : 'Convert'}</button>
@@ -109,10 +111,12 @@ export function MediaLibrary({ media, scenes, mediaIndex }: { media: MediaItem[]
   const [open, setOpen] = useState<string | null>(null)
   const { selectedId, doc, playhead, apply } = useTimeline()
   const selected = doc?.tracks[0].clips.find((c) => c.id === selectedId) || null
-  const videos = media.filter((m) => m.kind === 'video' && m.status !== 'failed')
+  const videos = media.filter((m) => isEditClip(m) && m.status !== 'failed')
 
   function dragStart(e: React.DragEvent, m: MediaItem, s?: Scene) {
-    e.dataTransfer.setData(MEDIA_DRAG_TYPE, JSON.stringify({ media_id: m.id, src_in: s?.start ?? 0, src_out: s?.end ?? m.duration ?? 1 }))
+    const end = s?.end ?? m.duration ?? 1
+    // a photo is a 10 s still: drop it as one ~3 s shot
+    e.dataTransfer.setData(MEDIA_DRAG_TYPE, JSON.stringify({ media_id: m.id, src_in: s?.start ?? 0, src_out: m.still ? Math.min(end, 3) : end }))
     e.dataTransfer.effectAllowed = 'copy'
   }
 
@@ -142,7 +146,7 @@ export function MediaLibrary({ media, scenes, mediaIndex }: { media: MediaItem[]
               </div>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-xs text-slate-200">{m.filename}</div>
-                <div className="text-[11px] text-slate-500">{fmtTime(m.duration)} · {m.width}×{m.height}</div>
+                <div className="text-[11px] text-slate-500">{m.still ? '📷 photo' : fmtTime(m.duration)} · {m.width}×{m.height}</div>
               </div>
               <button className="text-xs text-slate-400 hover:text-white" onClick={() => setOpen(open === m.id ? null : m.id)}
                 aria-label="Show scenes">{open === m.id ? '▾' : '▸'}</button>
@@ -310,11 +314,27 @@ export function RenderList({ projectId, renders, onChange }: { projectId: string
                 {r.kind === 'preview' && <video src={urls.renderFile(r.id)} controls className="w-full rounded bg-black" preload="metadata" />}
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                   <span>{fmtBytes(r.output.size_bytes)} · {r.output.probe.codec} · {r.output.probe.frames} frames · {r.output.probe.duration.toFixed(2)}s · {r.encoder_used}</span>
-                  <a className="btn-primary btn-sm ml-auto" href={urls.renderDownload(r.id)} download>Download MP4</a>
+                  {r.kind === 'final' ? (
+                    <>
+                      <button className="btn-primary btn-sm ml-auto" title="Save the MP4 into the result folder on the server, named with date and time"
+                        onClick={async () => {
+                          try {
+                            const s = await api.saveRender(r.id)
+                            if (s.already) toast.info(`Already saved: ${s.folder}/${s.saved_as}`)
+                            else toast.ok(`Saved to ${s.folder}/${s.saved_as}`)
+                            onChange()
+                          } catch (e) { toast.err(errMsg(e)) }
+                        }}>💾 {r.settings.saved_as ? 'Saved' : 'Save to result'}</button>
+                      <a className="btn-ghost btn-sm" href={urls.renderDownload(r.id)} download title="Download to this device through the browser instead">⬇ Browser</a>
+                    </>
+                  ) : (
+                    <a className="btn-primary btn-sm ml-auto" href={urls.renderDownload(r.id)} download>Download MP4</a>
+                  )}
                   <button className="btn-ghost btn-sm" onClick={async () => {
                     try { await api.deleteRender(r.id); onChange() } catch (e) { toast.err(errMsg(e)) }
                   }}>Delete</button>
                 </div>
+                {r.settings.saved_as && <div className="text-[11px] text-emerald-300/90">Saved on the server as result/{r.settings.saved_as}</div>}
               </div>
             )}
           </div>
@@ -337,12 +357,12 @@ export function ExportForm({ projectId, onStarted }: { projectId: string; onStar
   useEffect(() => { api.encoders().then((r) => setCaps(r.capabilities)).catch(() => setCaps(null)) }, [])
   const nvenc = codec === 'h265' ? caps?.hevc_nvenc : caps?.h264_nvenc
 
-  async function start() {
+  async function start(saveResult: boolean) {
     setBusy(true)
     try {
       await save({ autosave: false, label: 'Before export' })
-      await api.createRender(projectId, { kind: 'final', resolution, fps, codec, encoder })
-      toast.ok('Export queued – progress appears below')
+      await api.createRender(projectId, { kind: 'final', resolution, fps, codec, encoder, save_result: saveResult })
+      toast.ok(saveResult ? 'Export queued – it is saved into the result folder when it finishes' : 'Export queued – progress appears below')
       onStarted()
     } catch (e) {
       toast.err(errMsg(e))
@@ -375,8 +395,12 @@ export function ExportForm({ projectId, onStarted }: { projectId: string; onStar
           <option value="cpu">CPU (x264/x265)</option>
         </select></label>
       <div className="col-span-2 flex items-end sm:col-span-4">
-        <button className="btn-primary" disabled={busy} onClick={start}>{busy ? 'Queuing…' : 'Start export'}</button>
-        <span className="ml-3 text-xs text-slate-400">Renders from the original files ({aspectLabel(canvas[0], canvas[1])}). One export runs at a time; others wait in the queue.</span>
+        <button className="btn-primary" disabled={busy} onClick={() => void start(true)}
+          title="Render the export, then save the MP4 into the result folder on the server (named with date and time)">
+          {busy ? 'Queuing…' : '💾 Export & save'}
+        </button>
+        <button className="btn-ghost ml-2" disabled={busy} onClick={() => void start(false)}>Export only</button>
+        <span className="ml-3 text-xs text-slate-400">Saved as result/&lt;project&gt;_&lt;date&gt;_&lt;time&gt;.mp4. Renders from the original files ({aspectLabel(canvas[0], canvas[1])}). One export runs at a time; others wait in the queue.</span>
       </div>
     </div>
   )

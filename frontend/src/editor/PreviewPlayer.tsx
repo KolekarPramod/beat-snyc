@@ -48,7 +48,14 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
   const clips: Clip[] = doc.tracks[0].clips
   const mix = doc.audio?.source_audio_mix ?? 0
   const offset = doc.audio?.offset ?? 0
+  const loop = !!doc.audio?.loop  // music repeats under an edit longer than the song (as in the export)
   const hasMusic = !!musicId
+  /** Song position for timeline time ``t`` (wraps when the music loops). */
+  const songPos = (t: number): number => {
+    const d = audio.current?.duration
+    const p = t + offset
+    return loop && d && Number.isFinite(d) && d > 0 ? p % d : p
+  }
 
   const desiredSrcTime = (c: Clip, t: number) => Math.min(c.src_out, c.src_in + Math.max(0, t - c.start) * c.speed)
 
@@ -170,9 +177,9 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
 
   const now = useCallback((): number => {
     const au = audio.current
-    if (hasMusic && au && !au.paused) return au.currentTime - offset
+    if (hasMusic && au && !au.paused && !loop) return au.currentTime - offset
     return clock.current.t0 + (performance.now() - clock.current.perf0) / 1000
-  }, [hasMusic, offset])
+  }, [hasMusic, offset, loop])
 
   // playback loop
   useEffect(() => {
@@ -186,7 +193,7 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
     let start = time >= doc.duration - 0.05 ? 0 : time
     clock.current = { t0: start, perf0: performance.now() }
     if (hasMusic && au) {
-      au.currentTime = start + offset
+      au.currentTime = songPos(start)
       au.volume = Math.max(0, Math.min(1, (doc.audio?.gain ?? 1) * (1 - mix)))
       void au.play().catch(() => undefined)
     }
@@ -198,6 +205,8 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
         return
       }
       lastT.current = t
+      if (loop && hasMusic && au && !au.paused && Math.abs(au.currentTime - songPos(t)) > 0.15 &&
+          Math.abs(au.currentTime - songPos(t)) < (au.duration || Infinity) - 0.15) au.currentTime = songPos(t)  // keep the looped song in sync
       onTime(t)
       present(t, true)
       raf.current = requestAnimationFrame(tick)
@@ -215,7 +224,7 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
     lastT.current = time
     if (playing) {
       clock.current = { t0: time, perf0: performance.now() }
-      if (audio.current && hasMusic) audio.current.currentTime = time + offset
+      if (audio.current && hasMusic) audio.current.currentTime = songPos(time)
     }
     present(time, playing)
   }, [time]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -245,7 +254,7 @@ export function PreviewPlayer({ doc, musicId, time, playing, onTime, onPlaying, 
           playsInline preload="auto" muted onLoadedMetadata={() => present(lastT.current, playing)} />
       ))}
       <div ref={overlay} className="pointer-events-none absolute inset-0 z-[3]" style={{ opacity: 0 }} />
-      {hasMusic && <audio ref={audio} src={urls.audio(musicId!)} preload="auto" />}
+      {hasMusic && <audio ref={audio} src={urls.audio(musicId!)} preload="auto" loop={loop} />}
       <div className="absolute bottom-1 right-2 z-[4] rounded bg-black/50 px-1.5 font-mono text-[11px] text-slate-200">
         {fmtTime(time)} / {fmtTime(doc.duration)} · {q}p
       </div>

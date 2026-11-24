@@ -179,12 +179,15 @@ def analyze_library(clips: list[dict]) -> LibraryInfo:
 
 
 def select_scenes(clips: list[dict], info: LibraryInfo, keep: float = 1.0, excluded: set[str] | None = None,
-                  need_seconds: float = 0.0) -> tuple[list[dict], dict]:
+                  need_seconds: float = 0.0, keep_every_clip: bool = False) -> tuple[list[dict], dict]:
     """Keep the best-ranked scenes (and drop user-excluded ones) while leaving enough footage.
 
-    Returns (clips with filtered scenes, report). Clips left with no scenes are removed.
+    Returns (clips with filtered scenes, report). Clips left with no scenes are removed, unless
+    ``keep_every_clip`` ("use all videos"): then every clip keeps at least its best allowed scene.
+    Photos (``still`` clips, one scene each) are always kept unless the user excluded them.
     """
     excluded = excluded or set()
+    stills = {c["media_id"] for c in clips if c.get("still")}
     all_keys = [k for k in info.scenes]
     total = sum(info.scenes[k].duration for k in all_keys)
     allowed = [k for k in all_keys if k not in excluded]
@@ -200,7 +203,7 @@ def select_scenes(clips: list[dict], info: LibraryInfo, keep: float = 1.0, exclu
     for k in order:
         best_of.setdefault(info.scenes[k].media_id, k)
     for mid, k in best_of.items():
-        if info.clip_scores.get(mid, 0.0) >= med:
+        if keep_every_clip or mid in stills or info.clip_scores.get(mid, 0.0) >= med:
             kept.add(k)
             acc += info.scenes[k].duration
     for k in order:
@@ -276,6 +279,44 @@ def trim_audio(audio: dict, lead: float, trail: float) -> dict:
     a["sections"] = secs
     a["duration"] = round(dur, 4)
     a["trimmed"] = {"lead": lead, "trail": trail}
+    return a
+
+
+def loop_audio(audio: dict, reps: int) -> dict:
+    """Analysis of the song played ``reps`` times back to back (music looped under a long edit).
+
+    Matches the renderer / preview, which loop the whole file (an offset only skips the start of
+    the first pass).
+    """
+    if reps <= 1:
+        return audio
+    a = copy.deepcopy(audio)
+    dur = float(a["duration"])
+    rate = float(a.get("energy_rate") or 10.0)
+    n_e = int(round(dur * rate))
+    e = list(a.get("energy") or [])
+    e = (e + [e[-1] if e else 0.0] * n_e)[:n_e] if e else []
+    beats = list(a.get("beats") or [])
+    strength = list(a.get("beat_strength") or [])
+    strength = (strength + [0.5] * len(beats))[: len(beats)]
+    a["beats"] = [round(b + k * dur, 4) for k in range(reps) for b in beats]
+    a["beat_strength"] = strength * reps
+    a["downbeats"] = [round(b + k * dur, 4) for k in range(reps) for b in (a.get("downbeats") or [])]
+    a["energy"] = e * reps if e else a.get("energy")
+    secs = [{**s, "start": round(float(s["start"]) + k * dur, 4), "end": round(float(s["end"]) + k * dur, 4)}
+            for k in range(reps) for s in (audio.get("sections") or [])]
+    # the song restarts at each seam: start that section on the repeat's first beat (a cut on the beat)
+    if beats and secs:
+        per = len(audio.get("sections") or [])
+        for k in range(1, reps):
+            i = k * per
+            t = round(float(beats[0]) + k * dur, 4)
+            if 0 < i < len(secs) and t < secs[i]["end"]:
+                secs[i]["start"] = t
+                secs[i - 1]["end"] = t
+    a["sections"] = secs
+    a["duration"] = round(dur * reps, 4)
+    a["looped"] = reps
     return a
 
 

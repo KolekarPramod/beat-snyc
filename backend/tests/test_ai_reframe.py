@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -70,7 +71,7 @@ def test_invalid_canvases_rejected(bad):
 def test_formats_resolve_and_legacy_default():
     assert resolve_format({})["canvas"] == [3840, 2160] and not resolve_format({})["explicit"]
     f = build_format("9:16", "1080p", 60, "smart")
-    assert f == {"canvas": [1080, 1920], "aspect": "9:16", "resolution": "1080p", "fps": 60, "fit": "smart"}
+    assert f == {"canvas": [1080, 1920], "aspect": "9:16", "resolution": "1080p", "fps": 60, "fit": "smart", "match_source": False}
     with pytest.raises(CanvasError):
         build_format("7:3", "1080p", 30, None)
     with pytest.raises(CanvasError):
@@ -429,8 +430,8 @@ def test_wizard_project_settings(vertical_project):
     st = c.get(f"/api/projects/{pid}").json()["project"]["settings"]
     assert st["canvas"] == [720, 1280] and st["aspect"] == "9:16" and st["fit"] == "smart" and st["ai"]["highlights"] is True
     cat = c.get("/api/formats").json()
-    assert {a["id"] for a in cat["aspects"]} == {"16:9", "9:16", "1:1", "4:5", "4:3", "21:9"}
-    assert cat["aspects"][0]["dims"]["2160p"] == [3840, 2160]
+    assert {a["id"] for a in cat["aspects"]} == {"original", "16:9", "9:16", "1:1", "4:5", "4:3", "21:9"}
+    assert next(a for a in cat["aspects"] if a["id"] == "16:9")["dims"]["2160p"] == [3840, 2160]
     # default project creation is unchanged (16:9 4K)
     p2 = c.post("/api/projects", json={"name": "Plain"}).json()["project"]
     assert p2["settings"]["canvas"] == [3840, 2160] and p2["settings"]["fps"] == 30
@@ -442,7 +443,7 @@ def test_wizard_project_settings(vertical_project):
     assert r["settings"]["canvas"] == [1080, 1350]
 
 
-def test_vertical_pipeline_analysis_generation_and_render(vertical_project):
+def test_vertical_pipeline_analysis_generation_and_render(vertical_project, tmp_path, monkeypatch):
     c, pid = vertical_project["client"], vertical_project["pid"]
     an = {a["media_id"]: a for a in c.get(f"/api/projects/{pid}/video-analyses").json()["analyses"]}
     assert all(a["status"] == "done" for a in an.values())
@@ -489,6 +490,39 @@ def test_vertical_pipeline_analysis_generation_and_render(vertical_project):
         out = c.get(f"/api/renders/{rid}").json()["render"]
         assert out["status"] == "done", out
         assert (out["output"]["probe"]["width"], out["output"]["probe"]["height"]) == wh
+
+    # "Save to result" keeps one timestamped copy of an export in the result folder on the server (no browser download)
+    from app.core.config import reset_settings
+    monkeypatch.setenv("BS_RESULT_DIR", str(tmp_path / "result"))
+    reset_settings()
+    try:
+        rid = r.json()["render"]["id"]
+        sv = c.post(f"/api/renders/{rid}/save")
+        assert sv.status_code == 200, sv.text
+        saved = sorted((tmp_path / "result").glob("*.mp4"))
+        assert len(saved) == 1 and re.fullmatch(r".+_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4", saved[0].name), saved
+        assert sv.json()["saved_as"] == saved[0].name and sv.json()["already"] is False
+        assert sv.json()["render"]["settings"]["saved_as"] == saved[0].name
+        again = c.post(f"/api/renders/{rid}/save").json()  # saving again: no second copy
+        assert again["already"] is True and sorted((tmp_path / "result").glob("*.mp4")) == saved
+        assert c.post(f"/api/renders/{r2.json()['render']['id']}/save").status_code == 409  # previews are not kept
+        # the optional browser download does not write anything and uses the same name
+        d = c.get(f"/api/renders/{rid}/download")
+        assert d.status_code == 200 and saved[0].name in d.headers["content-disposition"]
+        assert saved[0].stat().st_size == len(d.content)
+        assert sorted((tmp_path / "result").glob("*.mp4")) == saved
+        # "Export & save": the worker saves the finished export by itself
+        r3 = c.post(f"/api/projects/{pid}/renders", json={"kind": "final", "resolution": "720p", "codec": "h264",
+                                                           "encoder": "cpu", "save_result": True})
+        assert r3.status_code == 202, r3.text
+        run_jobs()
+        out3 = c.get(f"/api/renders/{r3.json()['render']['id']}").json()["render"]
+        assert out3["status"] == "done" and out3["settings"]["saved_as"], out3
+        now = sorted((tmp_path / "result").glob("*.mp4"))
+        assert len(now) == 2 and (tmp_path / "result" / out3["settings"]["saved_as"]) in now
+    finally:
+        monkeypatch.undo()  # back to the test-session folders
+        reset_settings()
     vertical_project["rev"] = rev
 
 

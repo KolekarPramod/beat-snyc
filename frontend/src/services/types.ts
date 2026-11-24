@@ -51,6 +51,8 @@ export interface MediaItem {
   id: string
   project_id: string
   kind: 'video' | 'audio'
+  role?: MediaRole // 'source': long video imported only for the clip extractor
+  extracted_from?: { source_media_id: string; source_name: string; start: number; end: number; clip_id: string; run_id: string }
   filename: string
   size_bytes: number
   status: string
@@ -62,6 +64,7 @@ export interface MediaItem {
   codec: string | null
   rotation: number | null
   has_audio: boolean | null
+  still?: boolean // a photo, used as a still clip
   has_proxy: boolean
   has_thumb: boolean
   has_waveform: boolean
@@ -148,7 +151,7 @@ export interface TimelineDoc {
   preset?: string
   duration: number
   outro_fade: number
-  audio: { media_id: string; offset: number; gain: number; source_audio_mix: number }
+  audio: { media_id: string; offset: number; gain: number; source_audio_mix: number; loop?: boolean }
   tracks: { id: string; kind: string; clips: Clip[] }[]
   beats?: { bpm: number; analysis_id: string }
   metrics?: Metrics
@@ -158,6 +161,7 @@ export interface TimelineDoc {
     music_trim: { lead: number; trail: number } | null
     features: Record<string, number | boolean>
   }
+  edit?: { duration_mode: DurationMode; dedupe: boolean; coverage: Coverage; messages: PlanMessage[] }
 }
 
 export interface Metrics {
@@ -178,6 +182,8 @@ export interface Metrics {
   highlights_used?: number
   silent_seconds?: number
   mean_clip_rank?: number
+  reused_seconds?: number
+  clips_missing?: number
 }
 
 export interface Candidate {
@@ -220,7 +226,7 @@ export interface Render {
   kind: 'final' | 'preview'
   candidate_id: string | null
   timeline_version_id: string | null
-  settings: { width: number; height: number; fps: number; codec: string; encoder: string; preview_quality: number; resolution: string }
+  settings: { width: number; height: number; fps: number; codec: string; encoder: string; preview_quality: number; resolution: string; saved_as?: string; save_result?: boolean }
   status: string
   progress: number
   message: string
@@ -279,6 +285,7 @@ export interface UploadSession {
   id: string
   project_id: string
   kind: 'video' | 'audio'
+  role?: MediaRole
   filename: string
   size: number
   chunk_size: number
@@ -306,8 +313,8 @@ export interface WsEvent {
 
 // ------------------------------------------------------------------ project formats (New Project wizard)
 export interface AspectOption {
-  id: string
-  ratio: [number, number]
+  id: string // 'original' = keep the footage's own aspect ratio
+  ratio: [number, number] | null
   label: string
   dims: Record<string, [number, number]>
 }
@@ -318,6 +325,52 @@ export interface FormatCatalog {
   fps: number[]
   fits: { id: FitMode; label: string; description: string }[]
   defaults: { aspect: string; resolution: string; fps: number; fit: FitMode }
+}
+
+// ------------------------------------------------------------------ edit length + duplicates
+export type DurationMode = 'audio' | 'videos'
+
+/** Saved per project (``settings.edit``): how the edit length is decided and duplicate handling. */
+export interface EditOptions {
+  duration_mode: DurationMode
+  dedupe: boolean
+}
+
+export interface PlanMessage {
+  level: 'info' | 'warn'
+  text: string
+}
+
+export interface DuplicateSummary {
+  clips: { media_id: string; filename: string; of: string; of_filename: string; score: number; matched: number; aligned: boolean }[]
+  scene_pairs: number
+  scene_groups: number
+  scenes: number
+}
+
+export interface Coverage {
+  duration_mode: DurationMode
+  dedupe: boolean
+  music_seconds: number
+  footage_seconds: number
+  needed_seconds: number
+  edit_seconds: number
+  reuse_needed: boolean
+  music: 'full' | 'trimmed' | 'looped'
+  music_loops: number
+  music_cut_seconds: number
+  capped: boolean
+  clips_total: number
+  clips_used: number
+  clips_missing: string[]
+  photos?: number // photos (still clips) in the edit
+  duplicates: DuplicateSummary | null
+  reused_seconds?: number
+}
+
+export interface EditPlan extends Coverage {
+  messages: PlanMessage[]
+  music_trim: { lead: number; trail: number } | null
 }
 
 // ------------------------------------------------------------------ AI editing
@@ -365,4 +418,74 @@ export interface SubjectTrack {
   t: number[]
   x: number[]
   y: number[]
+}
+
+// ------------------------------------------------------------------ AI Smart Clip Extractor
+export type MediaRole = 'clip' | 'source'
+export type ExtractMode = 'cinematic' | 'action' | 'balanced' | 'scene'
+
+/** True for media the editor uses (clips and photos) – long extractor sources are excluded. */
+export function isEditClip(m: MediaItem): boolean {
+  return m.kind === 'video' && m.role !== 'source'
+}
+
+export interface ExtractSettings {
+  duration: number
+  mode: ExtractMode
+  count: number | null // null = all
+  min_quality: number // 0..1
+  dedupe: boolean
+}
+
+export interface ExtractRun {
+  id: string
+  project_id: string
+  source_ids: string[]
+  settings: ExtractSettings
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+  progress: number
+  message: string
+  error: string | null
+  job_id: string | null
+  summary: {
+    windows?: number
+    candidates?: number
+    selected?: number
+    duplicates?: number
+    overlaps?: number
+    rejected?: Record<string, number>
+    object_detection?: boolean
+  }
+  created_at: string
+  updated_at: string
+}
+
+export interface ExtractClip {
+  id: string
+  run_id: string
+  source_media_id: string
+  rank: number
+  start: number
+  end: number
+  duration: number
+  auto_start: number
+  auto_end: number
+  score: number
+  scores: Record<string, number>
+  tags: string[]
+  description: string
+  info: { shot?: string; camera?: string; scene_index?: number; thumb_t?: number; people?: number; objects?: string[]; source_name?: string }
+  status: 'candidate' | 'selected' | 'rejected'
+  has_thumb: boolean
+  export_status: 'none' | 'queued' | 'running' | 'done' | 'failed'
+  export_media_id: string | null
+  export_error: string | null
+  created_at: string
+}
+
+export interface ExtractState {
+  runs: ExtractRun[]
+  clips: ExtractClip[]
+  capabilities: { object_detection: boolean; gpu_export: boolean; save_folder?: string | null }
+  modes: ExtractMode[]
 }

@@ -186,8 +186,13 @@ def _overlap(a: float, b: float, ranges: list[tuple[float, float]]) -> float:
     return tot
 
 
-def place_window(scene: SceneRef, slot: Slot, preset: StylePreset, used: list[tuple[float, float]]) -> Placement | None:
-    """Choose the source window for ``scene`` in ``slot`` – motion peak lands near the cut, minimal reuse."""
+def place_window(scene: SceneRef, slot: Slot, preset: StylePreset, used: list[tuple[float, float]],
+                 pack: bool = False) -> Placement | None:
+    """Choose the source window for ``scene`` in ``slot`` – motion peak lands near the cut, minimal reuse.
+
+    ``pack`` ("use all videos"): prefer windows that start/end at the scene edges or next to
+    footage already used, so the cuts leave no unusable slivers and most footage gets shown.
+    """
     D = slot.duration
     need = D * preset.speed
     mdur = scene.media_duration
@@ -214,16 +219,21 @@ def place_window(scene: SceneRef, slot: Slot, preset: StylePreset, used: list[tu
     # also allow sliding outside the scene when the scene is heavily used
     if used:
         cands.update(float(x) for x in np.linspace(0.0, mdur - need, 9))
-    best: tuple[float, float, float] | None = None
+    edges: list[float] = []
+    if pack:
+        edges = [scene.start, scene.end - need] + [y for _, y in used] + [x - need for x, _ in used]
+        cands.update(e for e in edges if lo - 1e-6 <= e <= hi + 1e-6)
+    best: tuple[float, ...] | None = None
     target = float(np.clip(peak - accent * need, lo, hi))
     for c in cands:
         c = max(0.0, min(c, mdur - need))
         ov = _overlap(c, c + need, used) / max(need, 1e-6)
         outside = 0.0 if lo - 1e-6 <= c <= hi + 1e-6 else 0.3
-        key = (round(ov, 4) + outside, abs(c - target), c)
+        loose = 0.0 if not pack or any(abs(c - e) < 0.02 for e in edges) else 1.0
+        key = (round(ov, 4) + outside, loose, abs(c - target), c)
         if best is None or key < best:
             best = key
     assert best is not None
-    c = best[2]
+    c = best[-1]
     ov = _overlap(c, c + need, used) / max(need, 1e-6)
     return Placement(round(c, 4), round(c + need, 4), preset.speed, ov, crosses or not (scene.start - 1e-6 <= c and c + need <= scene.end + 1e-6))

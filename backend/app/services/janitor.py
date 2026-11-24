@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.core.db import session_scope
-from app.models import Job, MediaFile, Project, UploadSession, User
+from app.models import ExtractionRun, Job, MediaFile, Project, UploadSession, User
 from app.models.base import utcnow
 from app.services import storage
 
@@ -66,6 +66,7 @@ def run_janitor(orphan_age_s: float = 24 * 3600, tmp_age_s: float = 600) -> dict
         project_ids = set(db.scalars(select(Project.id)).all())
         media_ids = set(db.scalars(select(MediaFile.id)).all())
         user_ids = set(db.scalars(select(User.id)).all())
+        run_ids = set(db.scalars(select(ExtractionRun.id)).all())
     users_root = root / "users"
     if users_root.exists():
         for ud in users_root.iterdir():
@@ -85,6 +86,10 @@ def run_janitor(orphan_age_s: float = 24 * 3600, tmp_age_s: float = 600) -> dict
                 for md in (pd / "media").glob("*") if (pd / "media").exists() else []:
                     if md.name not in media_ids and _age(md, now) > orphan_age_s:
                         storage.remove_tree(md)
+                        stats["orphans_removed"] += 1
+                for rd in (pd / "extract").glob("*") if (pd / "extract").exists() else []:  # clip extractor thumbnails
+                    if rd.is_dir() and rd.name not in run_ids and _age(rd, now) > orphan_age_s:
+                        storage.remove_tree(rd)
                         stats["orphans_removed"] += 1
 
     # 4) storage accounting (sizes computed first, then one short write)

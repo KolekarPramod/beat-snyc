@@ -1,10 +1,21 @@
 import { create } from 'zustand'
 import { api } from '../services/api'
-import type { AiOptions, AudioAnalysis, Job, MediaItem, Project, Scene, SubjectTrack } from '../services/types'
+import type { AiOptions, AudioAnalysis, EditOptions, Job, MediaItem, Project, Scene, SubjectTrack } from '../services/types'
 
 /** AI editing switches used when nothing was saved for the project yet (all on). */
 export const DEFAULT_AI: AiOptions = {
   scene_selection: true, scene_keep: 0.75, highlights: true, ranking: true, intensity: true, remove_silence: true, trim_music_silence: true,
+}
+
+/** Edit length + duplicate handling when nothing was saved (the original behaviour: complete song, duplicates allowed). */
+export const DEFAULT_EDIT: EditOptions = { duration_mode: 'audio', dedupe: false }
+
+export function projectEdit(p: Project | null): EditOptions {
+  const saved = (p?.settings?.edit as Partial<EditOptions> | undefined) || {}
+  return {
+    duration_mode: saved.duration_mode === 'videos' ? 'videos' : 'audio',
+    dedupe: !!saved.dedupe,
+  }
 }
 
 export function projectAi(p: Project | null): AiOptions {

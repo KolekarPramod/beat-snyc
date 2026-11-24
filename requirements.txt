@@ -16,4 +16,6 @@ opencv-python-headless==4.10.0.84
 scenedetect==0.6.4
 scikit-learn==1.5.2
 httpx==0.28.1
+# music import from YouTube (audio only); [default] adds yt-dlp-ejs for YouTube's JS challenges (uses deno/node if present)
+yt-dlp[default]==2026.10.21
 pytest==8.3.4

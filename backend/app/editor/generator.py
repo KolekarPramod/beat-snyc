@@ -5,14 +5,15 @@ existing timeline) so the engine is independent of the DB/API layers.
 """
 from __future__ import annotations
 
+import math
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
-from app.editor import ai
-from app.editor.cut_points import AudioContext, Slot, build_slots, quantize
+from app.editor import ai, coverage
+from app.editor.cut_points import AudioContext, Slot, build_slots, quantize, split_for_count
 from app.editor.scoring import Library, Placement, annotate_library, build_library, place_window, static_scores
 from app.editor.styles import ALTERNATIVE_VARIANTS, StylePreset, resolve_preset
 from app.editor.timeline_ops import SCHEMA_VERSION, normalize
@@ -50,8 +51,11 @@ class BeamState:
             recent_media=list(self.recent_media), recent_clusters=list(self.recent_clusters), last_hist=self.last_hist,
         )
 
-    def record(self, media_idx: int, cluster: int, hist: np.ndarray | None, a: float, b: float) -> None:
+    def record(self, media_idx: int, cluster: int, hist: np.ndarray | None, a: float, b: float,
+               twins: list[tuple[int, float, float]] | None = None) -> None:
         self.used.setdefault(media_idx, []).append((a, b))
+        for m, x, y in twins or ():  # duplicate footage in other clips counts as used too
+            self.used.setdefault(m, []).append((x, y))
         assert self.use_count is not None
         self.use_count[media_idx] += 1
         self.recent_media = (self.recent_media + [media_idx])[-RECENT:]
@@ -196,6 +200,13 @@ def compute_metrics(doc: dict, ctx: AudioContext, lib: Library | None = None, in
     }
 
 
+def photo_shot_for(audio: dict, preset: StylePreset, fps: int = 30) -> float:
+    """Source seconds one photo provides: one shot of the style's typical length on this song."""
+    ctx = AudioContext.from_analysis(audio)
+    slots = build_slots(ctx, preset, fps, 0.0, ctx.duration)
+    return coverage.photo_shot_seconds(float(np.median([s.duration for s in slots])) * preset.speed if slots else None)
+
+
 def generate_timeline(
     audio: dict,
     clips: list[dict],
@@ -213,21 +224,31 @@ def generate_timeline(
     canvas: tuple[int, int] | list[int] | None = None,
     fit: str | None = None,
     excluded_scenes: set[str] | None = None,
+    duration_mode: str = "audio",
+    dedupe: bool = False,
 ) -> tuple[dict, dict]:
     """Return (timeline_document, metrics).
 
     ``canvas`` / ``fit`` come from the project format (they override the preset's);
     ``excluded_scenes`` are ``"media_id:scene_index"`` keys the user switched off.
+    ``duration_mode``: ``"audio"`` – the edit covers the complete song (footage reused only if
+    it runs out); ``"videos"`` – every clip is used, the edit length follows the footage and the
+    music is cut on a beat or looped. ``dedupe``: avoid duplicate footage (content based,
+    see ``app.editor.coverage``); off = no clip is ever dropped as a duplicate.
     """
     preset = resolve_preset(preset_name, params)
+    if duration_mode not in coverage.DURATION_MODES:
+        raise ValueError("duration_mode must be 'audio' or 'videos'")
+    videos_mode = duration_mode == "videos"
+    names = {c["media_id"]: str(c.get("name") or "") for c in clips}
+    song = audio
+    song_dur = float(song["duration"])
     # ---- AI: music silence trim (t=0 of the timeline = first sound of the song)
     music_offset = 0.0
     trail = 0.0
     if preset.trim_silence:
-        music_offset, trail = ai.music_silence(audio)
-        audio = ai.trim_audio(audio, music_offset, trail)
-    ctx = AudioContext.from_analysis(audio)
-    total = quantize(ctx.duration, fps)
+        music_offset, trail = ai.music_silence(song)
+    music_avail = max(0.0, song_dur - music_offset - trail)
     # ---- AI: scene ranking, selection, highlights, silence
     all_media = {c["media_id"] for c in clips}
     info: ai.LibraryInfo | None = None
@@ -236,11 +257,41 @@ def generate_timeline(
     if _uses_ai(preset) or excluded_scenes:
         info = ai.analyze_library(clips)
         if preset.scene_keep < 1.0 or excluded_scenes:
-            use_clips, selection = ai.select_scenes(clips, info, preset.scene_keep, excluded_scenes, need_seconds=total)
+            use_clips, selection = ai.select_scenes(clips, info, preset.scene_keep, excluded_scenes,
+                                                    need_seconds=music_avail, keep_every_clip=videos_mode)
+            library = None
+    # ---- duplicate footage (only when the user switched detection on)
+    dups: coverage.DuplicateReport | None = None
+    if dedupe:
+        dups = coverage.find_duplicates(use_clips)
+        if dups.clip_duplicates and len(dups.clip_duplicates) < len(use_clips):
+            use_clips = [c for c in use_clips if c["media_id"] not in dups.clip_duplicates]
             library = None
     lib = library or build_library(use_clips, seed=seed)
     if info is not None:
         annotate_library(lib, info)
+    photo_shot = photo_shot_for(song, preset, fps) if any(c.get("still") for c in use_clips) else coverage.PHOTO_SHOT
+    footage = (coverage.unique_footage_seconds(use_clips, dups, photo_shot) if dups is not None
+               else coverage.footage_seconds(use_clips, photo_shot))
+
+    # ---- edit length: the complete song, or as long as the footage (music trimmed / looped)
+    capped = False
+    target = music_avail
+    if videos_mode:
+        target, capped = coverage.videos_target(footage, preset.speed)
+        if target < coverage.MIN_EDIT_SECONDS:
+            raise ValueError("Not enough footage for an edit – add more or longer clips")
+        if target > music_avail + 1e-3:
+            trail = 0.0  # the song plays to its end before looping
+            audio = ai.loop_audio(song, int(math.ceil((target + music_offset) / song_dur)))
+    if music_offset > 0 or trail > 0:
+        audio = ai.trim_audio(audio, music_offset, trail)
+    ctx = AudioContext.from_analysis(audio)
+    if videos_mode:
+        total = quantize(coverage.snap_end(min(target, ctx.duration), ctx.beats, ctx.downbeats), fps)
+    else:
+        total = quantize(ctx.duration, fps)
+    loops = max(1, int(math.ceil((total + music_offset) / song_dur - 1e-6)))
 
     # ---- preserved clips (locked / manually edited) keep their positions
     fixed: list[dict] = []
@@ -266,11 +317,35 @@ def generate_timeline(
     slots: list[Slot] = []
     for a, b in free:
         slots.extend(build_slots(ctx, preset, fps, a, b, index_offset=len(slots)))
+    # photos (still clips) are always used; "use all videos" requires every clip
+    still_ids = {c["media_id"] for c in use_clips if c.get("still")}
+    fixed_media = {c["media_id"] for c in fixed}
+    required = np.array([videos_mode or m in still_ids for m in lib.media_ids], dtype=bool)
+    need = sum(1 for m, r in zip(lib.media_ids, required) if r and m not in fixed_media)
+    if need:  # every required clip needs a shot of its own
+        slots = split_for_count(ctx, slots, need, fps)
     for s, inten in zip(slots, ai.slot_intensities(slots, ctx)):
         s.intensity = float(inten)
     silent = lib.silent if preset.avoid_silence else {}
     seq: list[tuple[float, Slot | dict]] = [(s.start, s) for s in slots] + [(c["start"], c) for c in fixed]
     seq.sort(key=lambda x: x[0])
+    media_pos = {m: i for i, m in enumerate(lib.media_ids)}
+    still_span = {media_pos[m]: float(lib.media_durations[media_pos[m]]) for m in still_ids if m in media_pos}
+
+    def used_span(mi: int, a: float, b: float) -> tuple[float, float]:
+        """A photo shown once is used up as a whole (any second shot of it is a repeat)."""
+        return (0.0, still_span[mi]) if mi in still_span else (a, b)
+
+    def twins_of(si: int | None, a: float, b: float) -> list[tuple[int, float, float]]:
+        if dups is None or not dups.twins or si is None:
+            return []
+        sc = lib.scenes[si]
+        return [(media_pos[m], x, y) for m, x, y in coverage.map_range(dups, f"{sc.media_id}:{sc.scene_index}", a, b)
+                if m in media_pos]
+
+    # required clips must appear – urgency grows as the remaining slots run out
+    require_all = bool(required.any()) and len(lib.media_ids) > 1
+    remaining = len(slots)
 
     # ---- beam search
     init = BeamState(use_count=np.zeros(len(lib.media_ids)))
@@ -285,7 +360,8 @@ def generate_timeline(
                     si = _scene_of(lib, p.media_idx, p.placement.src_in)
                     sc = lib.scenes[si] if si is not None else None
                     st.record(p.media_idx, sc.cluster if sc else -1, lib.hist_sqrt[si] if si is not None else None,
-                              p.placement.src_in, p.placement.src_out)
+                              *used_span(p.media_idx, p.placement.src_in, p.placement.src_out),
+                              twins_of(si, *used_span(p.media_idx, p.placement.src_in, p.placement.src_out)))
             continue
         slot = item
         if slot.index not in static_cache:
@@ -294,6 +370,15 @@ def generate_timeline(
         expansions: list[BeamState] = []
         for st in beam:
             total_score = np.where(feasible, base + _dynamic_scores(lib, st, preset), -1e9)
+            if require_all:
+                assert st.use_count is not None
+                fresh = (st.use_count[lib.media_idx] == 0) & required[lib.media_idx] & feasible
+                n_unused = int(np.sum((st.use_count == 0) & required))
+                if n_unused and fresh.any():
+                    if n_unused >= remaining:
+                        total_score = np.where(fresh, total_score, -1e9)
+                    else:
+                        total_score = total_score + np.where(fresh, 1.0 + 3.0 * n_unused / max(1, remaining), 0.0)
             k = min(EXPAND, len(total_score))
             top = np.argpartition(-total_score, k - 1)[:k]
             placed = []
@@ -301,7 +386,7 @@ def generate_timeline(
                 if total_score[si] <= -1e8:
                     continue
                 sc = lib.scenes[int(si)]
-                pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []) + silent.get(sc.media_idx, []))
+                pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []) + silent.get(sc.media_idx, []), pack=videos_mode)
                 if pl is not None:
                     placed.append((si, sc, pl))
             if not any(pl.overlap < 0.01 for _, _, pl in placed):
@@ -311,7 +396,7 @@ def generate_timeline(
                     if total_score[si] <= -1e8:
                         break
                     sc = lib.scenes[int(si)]
-                    pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []) + silent.get(sc.media_idx, []))
+                    pl = place_window(sc, slot, preset, st.used.get(sc.media_idx, []) + silent.get(sc.media_idx, []), pack=videos_mode)
                     if pl is not None and pl.overlap < 0.01:
                         placed.append((si, sc, pl))
             if any(pl.overlap < 0.01 for _, _, pl in placed):
@@ -322,7 +407,8 @@ def generate_timeline(
                 ch = st.child()
                 ch.score += s
                 ch.picks.append(Pick(slot, int(si), sc.media_idx, sc.media_id, pl, s))
-                ch.record(sc.media_idx, sc.cluster, lib.hist_sqrt[si], pl.src_in, pl.src_out)
+                span = used_span(sc.media_idx, pl.src_in, pl.src_out)
+                ch.record(sc.media_idx, sc.cluster, lib.hist_sqrt[si], *span, twins_of(int(si), *span))
                 expansions.append(ch)
         if not expansions:
             raise ValueError(f"No footage can fill the shot at {slot.start:.2f}s – add more or longer clips")
@@ -339,6 +425,7 @@ def generate_timeline(
             if len(nb) >= BEAM_WIDTH:
                 break
         beam = nb
+        remaining -= 1
     best = max(beam, key=lambda s: s.score)
 
     # ---- build document
@@ -370,12 +457,23 @@ def generate_timeline(
         "preset": preset.name,
         "duration": total,
         "outro_fade": preset.outro_fade,
-        "audio": {"media_id": music_media_id, "offset": round(music_offset, 4), "gain": 1.0, "source_audio_mix": 0.0},
+        "audio": {"media_id": music_media_id, "offset": round(music_offset, 4), "gain": 1.0, "source_audio_mix": 0.0,
+                  **({"loop": True} if loops > 1 else {})},
         "tracks": [{"id": "v1", "kind": "video", "clips": out_clips}],
         "beats": {"bpm": ctx.bpm, "analysis_id": analysis_id},
         "generator": {"preset": preset.name, "params": params or {}, "seed": seed,
-                      "preserved": len(fixed)},
+                      "preserved": len(fixed), "duration_mode": duration_mode, "dedupe": dedupe},
     }
+    used_media = {c["media_id"] for c in out_clips}
+    cov = coverage.coverage(
+        mode=duration_mode, dedupe=dedupe, music_seconds=music_avail, footage=footage, edit_seconds=total,
+        speed=preset.speed, capped=capped, loops=loops, clips_total=len(clips), clips_used=len(used_media),
+        clips_missing=[m for m, r in zip(lib.media_ids, required) if r and m not in used_media],
+        duplicates=dups.summary(names) if dups is not None else None,
+        reused_seconds=_reused_seconds(out_clips, dups, {m: still_span[media_pos[m]] for m in still_ids if m in media_pos}),
+        photos=len(still_ids & used_media), photo_shot=photo_shot,
+    )
+    doc["edit"] = {"duration_mode": duration_mode, "dedupe": dedupe, "coverage": cov, "messages": coverage.describe(cov, names)}
     if info is not None or preset.trim_silence:
         doc["ai"] = {
             "scene_selection": selection,
@@ -383,7 +481,33 @@ def generate_timeline(
             "features": {k: getattr(preset, k) for k in ("scene_keep", "w_rank", "w_highlight", "w_intensity", "avoid_silence", "trim_silence")},
         }
     doc = normalize(doc)
-    return doc, compute_metrics(doc, ctx, lib, info)
+    metrics = compute_metrics(doc, ctx, lib, info)
+    metrics["reused_seconds"] = cov["reused_seconds"]
+    metrics["clips_missing"] = len(cov["clips_missing"])
+    return doc, metrics
+
+
+def _reused_seconds(clips: list[dict], dups: coverage.DuplicateReport | None,
+                    stills: dict[str, float] | None = None) -> float:
+    """Seconds of footage shown more than once (duplicate scenes count when ``dups`` is given).
+
+    ``stills`` (photo media_id -> length): any second shot of a photo counts as reused.
+    """
+    stills = stills or {}
+    seen: dict[str, list[tuple[float, float]]] = {}
+    total = 0.0
+    for c in clips:
+        a, b = float(c["src_in"]), float(c["src_out"])
+        total += min(b - a, ai._overlap(a, b, seen.get(c["media_id"], []))) / max(1e-6, float(c.get("speed", 1.0)))
+        if c["media_id"] in stills:
+            a, b = 0.0, stills[c["media_id"]]
+        seen.setdefault(c["media_id"], []).append((a, b))
+        if dups is not None and dups.twins:
+            for key, (mid, s0, s1) in dups.scene_spans.items():
+                if mid == c["media_id"] and key in dups.twins and min(b, s1) - max(a, s0) > 1e-3:
+                    for m, x, y in coverage.map_range(dups, key, a, b):
+                        seen.setdefault(m, []).append((x, y))
+    return total
 
 
 def generate_alternatives(audio: dict, clips: list[dict], **kw: Any) -> list[tuple[str, dict, dict]]:

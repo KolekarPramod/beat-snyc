@@ -34,7 +34,9 @@ class SilenceIn(BaseModel):
 
 def _analyzed_clips(db: Session, project: Project) -> tuple[list[dict], dict[str, str]]:
     media = {m.id: m for m in db.scalars(select(MediaFile).where(MediaFile.project_id == project.id, MediaFile.kind == "video",
-                                                                  MediaFile.status != "failed")).all()}
+                                                                  MediaFile.role != "source", MediaFile.status != "failed")).all()}
+    off = set((project.settings or {}).get("excluded_clips") or [])
+    media = {k: m for k, m in media.items() if k not in off}
     rows = db.scalars(select(VideoAnalysis).where(VideoAnalysis.project_id == project.id, VideoAnalysis.status == "done")).all()
     clips = [{"media_id": va.media_id, "duration": float((media[va.media_id].meta or {}).get("duration") or 0.0), "analysis": va.result}
              for va in rows if va.media_id in media]
@@ -76,7 +78,13 @@ def convert_aspect(body: ConvertIn, project: Project = Depends(owned_project), d
     tl, cur = _current(db, project, body.base_revision)
     st = dict(project.settings or {})
     try:
-        fmt = build_format(body.aspect, body.resolution or st.get("resolution"), None, "smart" if body.reframe else None)
+        ratio = None
+        if body.aspect == "original":
+            ratio = project_svc.project_footage_ratio(db, project)
+            if ratio is None:
+                raise CanvasError("Upload clips first – the original aspect ratio comes from your footage")
+        fmt = build_format(body.aspect, body.resolution or st.get("resolution"), None, "smart" if body.reframe else None,
+                           source_ratio=ratio)
     except CanvasError as e:
         raise HTTPException(422, str(e)) from e
     doc = dict(cur.document)
@@ -85,7 +93,7 @@ def convert_aspect(body: ConvertIn, project: Project = Depends(owned_project), d
         doc["fit"] = "smart"
     vids, music = tl_svc.media_durations(db, project)
     try:
-        doc = validate_document(doc, vids, music)
+        doc = validate_document(tl_svc.with_current_music(doc, music), vids, music)
     except TimelineValidationError as e:
         raise HTTPException(409, f"Timeline cannot be converted: {e}") from e
     w, h = fmt["canvas"]
@@ -106,7 +114,7 @@ def remove_silence(body: SilenceIn, project: Project = Depends(owned_project), d
     doc, changed = ai.remove_silence(cur.document, clips, threshold=body.threshold)
     vids, music = tl_svc.media_durations(db, project)
     try:
-        doc = validate_document(doc, vids, music)
+        doc = validate_document(tl_svc.with_current_music(doc, music), vids, music)
     except TimelineValidationError as e:
         raise HTTPException(409, str(e)) from e
     if not changed:

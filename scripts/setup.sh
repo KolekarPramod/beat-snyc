@@ -34,6 +34,9 @@ if [[ -f package-lock.json ]]; then npm ci --no-audit --no-fund; else npm instal
 npm run build
 cd "$ROOT"
 
+echo "== Optional AI model for the clip extractor (object tags)"
+"$ROOT/scripts/fetch_models.sh" || c_yellow "  ! model download failed – the clip extractor works without object tags; retry with scripts/fetch_models.sh"
+
 if [[ ! -f "$ROOT/.env" ]]; then
   cp "$ROOT/.env.example" "$ROOT/.env"
   echo "== Created .env from .env.example (edit to tune concurrency/limits)"

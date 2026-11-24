@@ -19,6 +19,7 @@ from app.jobs import queue
 from app.models import EditCandidate, Job, Project, RenderJob, RenderOutput, User
 from app.rendering import hwcaps
 from app.services import projects as project_svc
+from app.services import results
 from app.services import storage
 from app.services import timelines as tl_svc
 
@@ -32,6 +33,7 @@ class RenderIn(BaseModel):
     codec: str = Field(default="h264", pattern="^(h264|h265)$")
     encoder: str = Field(default="auto", pattern="^(auto|nvenc|cpu)$")
     preview_quality: int = 540
+    save_result: bool = False  # "Export & save": the worker puts the finished MP4 into the result folder
     source_audio_mix: float | None = Field(default=None, ge=0, le=1)
 
 
@@ -58,7 +60,7 @@ def _create(db: Session, project: Project, doc: dict, body: RenderIn, *, version
         raise HTTPException(422, "preview_quality must be 360, 540 or 720")
     vids, music = tl_svc.media_durations(db, project)
     try:
-        doc = validate_document(doc, vids, music)
+        doc = validate_document(tl_svc.with_current_music(doc, music), vids, music)
     except TimelineValidationError as e:
         raise HTTPException(409, f"Timeline cannot be rendered: {e}") from e
     if body.source_audio_mix is not None:
@@ -71,6 +73,8 @@ def _create(db: Session, project: Project, doc: dict, body: RenderIn, *, version
     w, h = _dims(doc.get("canvas") or list(DEFAULT_CANVAS), body.kind, body.resolution, body.preview_quality)
     settings = {"width": w, "height": h, "fps": body.fps, "codec": body.codec, "encoder": body.encoder,
                 "preview_quality": body.preview_quality, "resolution": body.resolution}
+    if body.kind == "final" and body.save_result:
+        settings["save_result"] = True
     r = RenderJob(user_id=project.user_id, project_id=project.id, kind=body.kind, timeline_version_id=version_id,
                   candidate_id=candidate_id, settings=settings, document=doc, status="queued", message="Queued")
     db.add(r)
@@ -162,11 +166,39 @@ def _file(render_id: str, user: User, db: Session, download: bool) -> FileRespon
     project = db.get(Project, r.project_id)
     base = re.sub(r"[^A-Za-z0-9_-]+", "_", project.name if project else "beatsync").strip("_") or "beatsync"
     fname = f"{base}_{r.settings.get('height')}p{r.settings.get('fps')}_{r.kind}.mp4"
-    end_transaction(db)
     if not Path(path).exists():
+        end_transaction(db)
         raise NOT_FOUND
+    if download and (r.settings or {}).get("saved_as"):
+        fname = str(r.settings["saved_as"])  # same name as the copy in the result folder
+    end_transaction(db)
     return FileResponse(path, media_type="video/mp4", filename=fname if download else None,
                         content_disposition_type="attachment" if download else "inline")
+
+
+@router.post("/renders/{render_id}/save")
+def save_render(render_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    """Save an export into the result folder on the server (<project>_<timestamp>.mp4) – no browser download."""
+    r = owned(db, RenderJob, render_id, user)
+    if r.kind != "final":
+        raise HTTPException(409, "Only exports can be saved – previews are temporary")
+    if storage.result_root() is None:
+        raise HTTPException(409, "Saving to the result folder is disabled on this server")
+    o = db.scalars(select(RenderOutput).where(RenderOutput.render_id == r.id)).first()
+    if o is None:
+        raise HTTPException(404, "Render has no output yet")
+    path = Path(storage.within(o.path, storage.user_dir(user.id)))
+    if not path.exists():
+        raise NOT_FOUND
+    already = bool((r.settings or {}).get("saved_as")) and (storage.result_root() / r.settings["saved_as"]).exists()
+    try:
+        name = results.save_render(db, r, path)
+        db.commit()
+    except OSError as e:
+        db.rollback()
+        raise HTTPException(500, "Could not write to the result folder") from e
+    return {"saved_as": name, "folder": storage.save_display(storage.result_root()), "already": already,
+            "render": render_out(r, _output(db, r))}
 
 
 @router.get("/renders/{render_id}/download")

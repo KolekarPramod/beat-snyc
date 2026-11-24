@@ -149,6 +149,11 @@ def build_slots(ctx: AudioContext, preset: StylePreset, fps: int, t_start: float
         q = [quantize(t_start, fps), quantize(t_end, fps)]
     q[0] = quantize(t_start, fps)
     q[-1] = quantize(t_end, fps)
+    return slots_from_times(ctx, q, index_offset)
+
+
+def slots_from_times(ctx: AudioContext, q: list[float], index_offset: int = 0) -> list[Slot]:
+    """Slots between consecutive (quantized) cut times."""
     sec_starts = ctx.section_starts()
     slots: list[Slot] = []
     for i, (a, b) in enumerate(zip(q[:-1], q[1:])):
@@ -165,3 +170,34 @@ def build_slots(ctx: AudioContext, preset: StylePreset, fps: int, t_start: float
             section_start=sec_start, beat_index=bi,
         ))
     return slots
+
+
+def split_for_count(ctx: AudioContext, slots: list[Slot], need: int, fps: int, min_len: float = 0.5) -> list[Slot]:
+    """Split the longest slots on interior beats until there are ``need`` slots (or no beat is left).
+
+    Used by "use all videos" so every clip gets at least one shot. Splits stay on the beat grid.
+    """
+    if len(slots) >= need or not slots:
+        return slots
+    # only split inside the generated ranges (gaps between ranges belong to preserved clips)
+    ranges = [(s.start, s.end) for s in slots]
+    while len(ranges) < need:
+        ranges.sort(key=lambda r: r[0] - r[1])  # longest first
+        done = False
+        for i, (a, b) in enumerate(ranges):
+            inner = [quantize(float(t), fps) for t in ctx.beats if a + min_len - 1e-6 <= t <= b - min_len + 1e-6]
+            if not inner:
+                continue
+            mid = (a + b) / 2
+            t = min(inner, key=lambda x: abs(x - mid))
+            ranges[i] = (a, t)
+            ranges.append((t, b))
+            done = True
+            break
+        if not done:
+            break
+    ranges.sort()
+    out: list[Slot] = []
+    for a, b in ranges:
+        out.extend(slots_from_times(ctx, [a, b], index_offset=len(out)))
+    return out

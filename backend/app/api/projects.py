@@ -13,6 +13,7 @@ from app.api.deps import NOT_FOUND, current_user, end_transaction, owned_project
 from app.api.serializers import project_out
 from app.core.db import get_db
 from app.editor.canvas import CanvasError, build_format, catalog
+from app.editor.coverage import clean_edit
 from app.jobs import queue
 from app.models import Job, MediaFile, Project, User
 from app.services import projects as project_svc
@@ -30,6 +31,7 @@ class ProjectIn(BaseModel):
     fps: int | None = None
     fit: str | None = None
     ai: dict | None = None
+    edit: dict | None = None  # {duration_mode: "audio" | "videos", dedupe: bool}
 
 
 class ProjectPatch(BaseModel):
@@ -60,9 +62,23 @@ def _clean_ai(v: object) -> dict:
     return out
 
 
+def _clean_edit(v: object) -> dict:
+    try:
+        return clean_edit(v)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
 def _clean_excluded(v: object) -> list[str]:
     if not isinstance(v, list) or len(v) > 5000 or not all(isinstance(x, str) and 0 < len(x) <= 80 and ":" in x for x in v):
         raise HTTPException(422, "excluded_scenes must be a list of 'media_id:scene_index' keys")
+    return sorted(set(v))
+
+
+def _clean_excluded_clips(v: object) -> list[str]:
+    """Media ids switched off for auto edits ("Use in edit" unticked on the Analysis page)."""
+    if not isinstance(v, list) or len(v) > 5000 or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in v):
+        raise HTTPException(422, "excluded_clips must be a list of media ids")
     return sorted(set(v))
 
 
@@ -75,6 +91,8 @@ def formats() -> dict:
 @router.get("/projects")
 def list_projects(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     rows = db.scalars(select(Project).where(Project.user_id == user.id).order_by(Project.updated_at.desc())).all()
+    if any([project_svc.apply_source_format(db, p, with_timeline=False) for p in rows]):
+        db.commit()
     return {"projects": [project_out(p, project_svc.summary(db, p)) for p in rows]}
 
 
@@ -87,6 +105,8 @@ def create_project(body: ProjectIn, user: User = Depends(current_user), db: Sess
     settings = {"fps": 30, "preset": "balanced", **fmt}
     if body.ai is not None:
         settings["ai"] = _clean_ai(body.ai)
+    if body.edit is not None:
+        settings["edit"] = _clean_edit(body.edit)
     p = Project(user_id=user.id, name=body.name.strip(), status="empty", settings=settings)
     db.add(p)
     db.commit()
@@ -97,6 +117,7 @@ def create_project(body: ProjectIn, user: User = Depends(current_user), db: Sess
 @router.get("/projects/{project_id}")
 def get_project(project: Project = Depends(owned_project), db: Session = Depends(get_db)) -> dict:
     project_svc.recompute_status(db, project)
+    project_svc.apply_source_format(db, project, with_timeline=False)
     db.commit()
     return {"project": project_out(project, project_svc.summary(db, project))}
 
@@ -113,8 +134,10 @@ def update_project(body: ProjectPatch, project: Project = Depends(owned_project)
             if "canvas" in st:
                 allowed.update(build_format(None, st.get("resolution"), st.get("fps"), st.get("fit"), st["canvas"]))
             elif "aspect" in st or "resolution" in st:
-                allowed.update(build_format(st.get("aspect") or cur.get("aspect"), st.get("resolution") or cur.get("resolution"),
-                                            st.get("fps"), st.get("fit")))
+                aspect = st.get("aspect") or ("original" if cur.get("match_source") else cur.get("aspect"))
+                ratio = project_svc.project_footage_ratio(db, project) if aspect == "original" else None
+                allowed.update(build_format(aspect, st.get("resolution") or cur.get("resolution"),
+                                            st.get("fps"), st.get("fit"), source_ratio=ratio))
             elif "fps" in st or "fit" in st:
                 # frame rate / fit only: leave the canvas (legacy projects keep the preset's)
                 fmt = build_format(None, None, st.get("fps"), st.get("fit"), cur.get("canvas") or [3840, 2160])
@@ -123,8 +146,12 @@ def update_project(body: ProjectPatch, project: Project = Depends(owned_project)
             raise HTTPException(422, str(e)) from e
         if "ai" in st:
             allowed["ai"] = _clean_ai(st["ai"])
+        if "edit" in st:
+            allowed["edit"] = _clean_edit({**(cur.get("edit") or {}), **(st["edit"] or {})} if isinstance(st["edit"], dict) else st["edit"])
         if "excluded_scenes" in st:
             allowed["excluded_scenes"] = _clean_excluded(st["excluded_scenes"])
+        if "excluded_clips" in st:
+            allowed["excluded_clips"] = _clean_excluded_clips(st["excluded_clips"])
         project.settings = {**cur, **allowed}
     db.commit()
     return {"project": project_out(project, project_svc.summary(db, project))}

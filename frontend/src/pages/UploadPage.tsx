@@ -2,16 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, urls } from '../services/api'
 import type { MediaItem, UploadSession } from '../services/types'
+import { isEditClip } from '../services/types'
 import { errMsg, fmtBytes, fmtTime } from '../services/format'
 import { useUploads } from '../services/uploader'
 import { useProject } from '../store/projectStore'
 import { toast } from '../store/toastStore'
 import { Empty, ProgressBar, StatusBadge } from '../components/ui'
+import { YouTubeImport } from '../components/YouTubeImport'
 
-const VIDEO_ACCEPT = '.mp4,.mov,.m4v,.mkv,.webm,.avi,.mts,.m2ts,.3gp,.mpeg,.mpg,.wmv,.ts,video/*'
-const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mpeg,.mpga,.mp2,.wma,.aif,.aiff,audio/*'
+const VIDEO_ACCEPT = '.mp4,.mov,.m4v,.mkv,.webm,.avi,.mts,.m2ts,.3gp,.mpeg,.mpg,.wmv,.ts,video/*,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff'
+export const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mpeg,.mpga,.mp2,.wma,.aif,.aiff,audio/*'
 
-function DropZone({ label, hint, accept, multiple, onFiles }: { label: string; hint: string; accept: string; multiple: boolean; onFiles: (f: File[]) => void }) {
+export function DropZone({ label, hint, accept, multiple, onFiles }: { label: string; hint: string; accept: string; multiple: boolean; onFiles: (f: File[]) => void }) {
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   return (
@@ -32,8 +34,9 @@ export function UploadPage() {
   const { media, refreshMedia, audio } = useProject()
   const uploads = useUploads()
   const [incomplete, setIncomplete] = useState<UploadSession[]>([])
-  const mine = useMemo(() => Object.values(uploads.items).filter((i) => i.projectId === projectId), [uploads.items, projectId])
-  const videos = media.filter((m) => m.kind === 'video')
+  const mine = useMemo(() => Object.values(uploads.items).filter((i) => i.projectId === projectId && i.role !== 'source'), [uploads.items, projectId])
+  const videos = media.filter(isEditClip)
+  const sources = media.filter((m) => m.role === 'source')
   const music = media.find((m) => m.kind === 'audio')
 
   useEffect(() => {
@@ -58,17 +61,31 @@ export function UploadPage() {
 
   const resumable = incomplete.filter((u) => !mine.some((i) => i.uploadId === u.id && i.status !== 'error' && i.status !== 'cancelled'))
   const ready = videos.filter((v) => v.status === 'analyzed').length
+  const photos = videos.filter((v) => v.still).length
   const canContinue = ready > 0 && audio?.status === 'done'
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
       <div className="grid gap-4 md:grid-cols-3">
         <div className="md:col-span-2">
-          <DropZone label="Drop video clips here or click to browse" hint="30–100 short clips · MP4, MOV, MKV, WebM… · resumable uploads" accept={VIDEO_ACCEPT} multiple
+          <DropZone label="Drop video clips or photos here or click to browse" hint="30–100 short clips · MP4, MOV, MKV, WebM… · photos: JPG, PNG, WebP · resumable uploads" accept={VIDEO_ACCEPT} multiple
             onFiles={(f) => add(f, 'video')} />
         </div>
-        <DropZone label={music ? 'Replace the music track' : 'Add one music track'} hint="MP3, WAV, M4A, FLAC…" accept={AUDIO_ACCEPT} multiple={false}
-          onFiles={(f) => add(f, 'audio')} />
+        <div className="space-y-2">
+          <DropZone label={music ? 'Replace the music track' : 'Add one music track'} hint="MP3, WAV, M4A, FLAC…" accept={AUDIO_ACCEPT} multiple={false}
+            onFiles={(f) => add(f, 'audio')} />
+          {projectId && <YouTubeImport projectId={projectId} compact />}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-accent/30 bg-accent/10 p-3 text-sm text-slate-300">
+        <div>
+          <span className="font-medium text-slate-100">✂ Have a long video?</span>{' '}
+          {sources.length > 0
+            ? `${sources.length} long source video${sources.length > 1 ? 's are' : ' is'} imported for the clip extractor (not used directly in edits).`
+            : 'Import it into the AI Smart Clip Extractor – it finds the best short clips and adds them to this library.'}
+        </div>
+        <Link to="../extract" className="btn-primary btn-sm">Open clip extractor →</Link>
       </div>
 
       {resumable.length > 0 && (
@@ -97,7 +114,7 @@ export function UploadPage() {
                   <button className="text-[11px] text-slate-400 hover:text-white" onClick={() => uploads.cancel(u.key)}>Cancel</button>
                 )}
                 {u.status === 'error' && projectId && (
-                  <button className="text-[11px] text-accent-soft" onClick={() => uploads.add(projectId, [u.file], u.kind, () => void refreshMedia())}>Retry</button>
+                  <button className="text-[11px] text-accent-soft" onClick={() => uploads.add(projectId, [u.file], u.kind, () => void refreshMedia(), u.role)}>Retry</button>
                 )}
               </div>
             ))}
@@ -122,10 +139,10 @@ export function UploadPage() {
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="label">Clips ({videos.length}) · {ready} analyzed</div>
+          <div className="label">Clips ({videos.length}{photos ? `, ${photos} photo${photos > 1 ? 's' : ''}` : ''}) · {ready} analyzed</div>
           <Link to="../analysis" className={`btn-primary ${canContinue ? '' : 'pointer-events-none opacity-40'}`}>Continue to analysis →</Link>
         </div>
-        {videos.length === 0 ? <Empty title="No clips yet">Upload between 30 and 100 short clips for best results (fewer works too).</Empty> : (
+        {videos.length === 0 ? <Empty title="No clips yet">Upload between 30 and 100 short clips for best results (fewer works too). Photos are used as still shots.</Empty> : (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {videos.map((m) => (
               <div key={m.id} className="panel overflow-hidden">
@@ -134,10 +151,14 @@ export function UploadPage() {
                     <div className="flex h-full items-center justify-center text-xs text-slate-500">{m.status === 'failed' ? 'unreadable' : 'processing…'}</div>
                   )}
                   <span className="absolute right-1 top-1"><StatusBadge status={m.status} /></span>
+                  {m.still && <span className="chip absolute left-1 top-1 bg-black/70 text-slate-200">📷 photo</span>}
+                  {m.extracted_from && (
+                    <span className="chip absolute bottom-1 left-1 bg-black/70 text-slate-200" title={`Extracted from ${m.extracted_from.source_name} at ${fmtTime(m.extracted_from.start)}–${fmtTime(m.extracted_from.end)}`}>✂ extracted</span>
+                  )}
                 </div>
                 <div className="space-y-0.5 p-2 text-[11px]">
                   <div className="truncate text-xs text-slate-200" title={m.filename}>{m.filename}</div>
-                  <div className="text-slate-400">{fmtTime(m.duration)} · {m.width && m.height ? `${m.width}×${m.height}` : '–'} · {m.fps ? `${Math.round(m.fps)} fps` : '–'}</div>
+                  <div className="text-slate-400">{m.still ? 'photo' : fmtTime(m.duration)} · {m.width && m.height ? `${m.width}×${m.height}` : '–'} · {m.fps ? `${Math.round(m.fps)} fps` : '–'}</div>
                   {m.error && <div className="line-clamp-2 text-rose-300" title={m.error}>{m.error}</div>}
                   <button className="text-slate-500 hover:text-rose-300" onClick={() => remove(m)}>Remove</button>
                 </div>

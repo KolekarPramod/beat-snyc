@@ -10,6 +10,7 @@ import { aspectLabel } from '../editor/reframe'
 const KIND_LABEL: Record<string, string> = {
   'media.process': 'Proxy & thumbnails', 'analysis.video': 'Video analysis', 'analysis.audio': 'Music analysis',
   'editor.candidates': 'Generating alternatives', 'editor.generate': 'Generating edit', 'render.final': '4K export', 'render.preview': 'Preview render',
+  'extract.run': 'Clip extraction', 'extract.export': 'Exporting extracted clips', 'music.youtube': 'YouTube music import',
 }
 
 function JobsIndicator() {
@@ -83,6 +84,12 @@ export function ProjectLayout() {
         }
       }
       if (ev.type === 'project') later('project', refreshProject)
+      if (ev.type === 'extract_clip' && ev.status === 'done') later('media', refreshMedia)
+      if (ev.type === 'music_import' && ev.status === 'done') {
+        toast.ok(`Imported “${ev.title}” from YouTube – analyzing the beats…`)
+        later('media', refreshMedia, 100)
+        later('audio', refreshAudio)
+      }
     })
     // also poll occasionally in case the socket was down
     const poll = setInterval(() => { void refreshJobs() }, 15000)
@@ -94,7 +101,7 @@ export function ProjectLayout() {
   }, [projectId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!projectId) return null
-  const tabs = [['upload', '1 · Media'], ['analysis', '2 · Analysis'], ['compare', '3 · Auto edits'], ['editor', '4 · Editor']]
+  const tabs = [['upload', '1 · Media'], ['extract', '✂ Clip extractor'], ['analysis', '2 · Analysis'], ['compare', '3 · Auto edits'], ['editor', '4 · Editor']]
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-ink-700 bg-ink-900/60 px-3 py-1.5">

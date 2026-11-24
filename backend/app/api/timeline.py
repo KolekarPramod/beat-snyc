@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,6 +29,7 @@ class GenerateIn(BaseModel):
     preserve_edited: bool = True
     seed: int = 0
     ai: dict[str, Any] | None = None  # AI editing switches (default: the project's saved AI options)
+    edit: dict[str, Any] | None = None  # duration mode + duplicate detection (default: the project's saved options)
 
 
 class CandidatesIn(BaseModel):
@@ -38,6 +39,7 @@ class CandidatesIn(BaseModel):
     preserve_edited: bool = True
     seed: int = 0
     ai: dict[str, Any] | None = None
+    edit: dict[str, Any] | None = None
 
 
 class SaveIn(BaseModel):
@@ -72,6 +74,14 @@ def _check_ai(ai: dict[str, Any] | None) -> dict[str, Any] | None:
     return _clean_ai(ai)
 
 
+def _check_edit(edit: dict[str, Any] | None) -> dict[str, Any] | None:
+    if edit is None:
+        return None
+    from app.api.projects import _clean_edit
+
+    return _clean_edit(edit)
+
+
 @router.get("/presets")
 def presets() -> dict:
     return {"presets": [p.to_dict() for p in PRESETS.values()]}
@@ -85,6 +95,7 @@ def generate(body: GenerateIn, project: Project = Depends(owned_project), db: Se
     _check_ready(db, project)
     payload = body.model_dump()
     payload["ai"] = _check_ai(body.ai)
+    payload["edit"] = _check_edit(body.edit)
     job = queue.enqueue(db, queue="analysis", kind="editor.generate", user_id=project.user_id, project_id=project.id,
                         payload=payload, priority=20)
     db.commit()
@@ -97,10 +108,39 @@ def generate_candidates(body: CandidatesIn, project: Project = Depends(owned_pro
     _check_ready(db, project)
     payload = body.model_dump()
     payload["ai"] = _check_ai(body.ai)
+    payload["edit"] = _check_edit(body.edit)
     job = queue.enqueue(db, queue="analysis", kind="editor.candidates", user_id=project.user_id, project_id=project.id,
                         payload=payload, priority=20)
     db.commit()
     return {"job": job_out(job)}
+
+
+@router.get("/projects/{project_id}/edit/plan")
+def edit_plan(duration_mode: str | None = Query(default=None), dedupe: bool | None = Query(default=None),
+              project: Project = Depends(owned_project), db: Session = Depends(get_db)) -> dict:
+    """Before generating: how the chosen duration mode / duplicate detection will cover the music.
+
+    Query values override the project's saved options (so the UI can preview a choice).
+    """
+    from app.editor.coverage import plan
+    from app.editor.generator import photo_shot_for
+    from app.editor.styles import ai_params, resolve_preset
+
+    st = project.settings or {}
+    saved = st.get("edit") or {}
+    edit = _check_edit({**saved, **({"duration_mode": duration_mode} if duration_mode is not None else {}),
+                        **({"dedupe": dedupe} if dedupe is not None else {})}) or {}
+    try:
+        audio, _, _, clips = tl_svc.generation_inputs(db, project)
+    except tl_svc.GenerationInputError as e:
+        return {"ready": False, "message": str(e), "edit": edit, "plan": None}
+    p = resolve_preset("balanced", ai_params(st.get("ai")))
+    names = {c["media_id"]: c.get("name") or "" for c in clips}
+    photo_shot = photo_shot_for(audio, p, int(st.get("fps") or 30)) if any(c.get("still") for c in clips) else None
+    result = plan(audio, clips, mode=edit["duration_mode"], dedupe=edit["dedupe"], trim_silence=p.trim_silence,
+                  scene_keep=p.scene_keep, excluded=set(st.get("excluded_scenes") or []), names=names,
+                  **({"photo_shot": photo_shot} if photo_shot else {}))
+    return {"ready": True, "message": "", "edit": edit, "plan": result}
 
 
 @router.get("/projects/{project_id}/candidates")
@@ -118,7 +158,7 @@ def list_candidates(project: Project = Depends(owned_project), db: Session = Dep
 def select_candidate(candidate_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     c = owned(db, EditCandidate, candidate_id, user)
     project = owned(db, Project, c.project_id, user)
-    doc = dict(c.document)
+    doc = tl_svc.with_current_music(dict(c.document), tl_svc.media_durations(db, project)[1])
     doc["metrics"] = c.metrics
     v = tl_svc.add_version(db, project, doc, "candidate_select", label=f"Selected {c.variant} edit")
     project.selected_candidate_id = c.id
@@ -149,7 +189,7 @@ def save_timeline(body: SaveIn, project: Project = Depends(owned_project), db: S
                                   "revision": tl.revision, "version": cur[1].number if cur else None})
     vids, music = tl_svc.media_durations(db, project)
     try:
-        doc = validate_document(body.document, vids, music)
+        doc = validate_document(tl_svc.with_current_music(body.document, music), vids, music)
     except TimelineValidationError as e:
         raise HTTPException(422, str(e)) from e
     v = tl_svc.add_version(db, project, doc, "manual", label=body.label or "Manual edit", coalesce=body.autosave)
@@ -173,7 +213,7 @@ def apply_ops(body: OpsIn, project: Project = Depends(owned_project), db: Sessio
     try:
         for op in body.ops:
             doc = apply_op(doc, op, vids)
-        doc = validate_document(doc, vids, music)
+        doc = validate_document(tl_svc.with_current_music(doc, music), vids, music)
     except (TimelineValidationError, KeyError) as e:
         raise HTTPException(422, f"Invalid operation: {e}") from e
     v = tl_svc.add_version(db, project, doc, "manual", label="Edit", coalesce=True)
@@ -210,7 +250,7 @@ def restore_version(number: int, project: Project = Depends(owned_project), db: 
         raise HTTPException(404, "Not found")
     vids, music = tl_svc.media_durations(db, project)
     try:
-        doc = validate_document(v.document, vids, music)
+        doc = validate_document(tl_svc.with_current_music(v.document, music), vids, music)
     except TimelineValidationError as e:
         raise HTTPException(409, f"Version {number} references media that no longer exists: {e}") from e
     nv = tl_svc.add_version(db, project, doc, "restore", label=f"Restored v{number}")

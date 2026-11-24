@@ -10,6 +10,7 @@ import { LoginPage } from './pages/LoginPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ProjectLayout } from './pages/ProjectLayout'
 import { UploadPage } from './pages/UploadPage'
+import { ExtractPage } from './pages/ExtractPage'
 import { AnalysisPage } from './pages/AnalysisPage'
 import { ComparePage } from './pages/ComparePage'
 import { EditorPage } from './pages/EditorPage'
@@ -98,6 +99,7 @@ export default function App() {
             <Route path="/projects/:projectId" element={<ProjectLayout />}>
               <Route index element={<Navigate to="upload" replace />} />
               <Route path="upload" element={<UploadPage />} />
+              <Route path="extract" element={<ExtractPage />} />
               <Route path="analysis" element={<AnalysisPage />} />
               <Route path="compare" element={<ComparePage />} />
               <Route path="editor" element={<EditorPage />} />

@@ -1,7 +1,7 @@
 """Response serializers (never expose filesystem paths to clients)."""
 from __future__ import annotations
 
-from app.models import AudioAnalysis, EditCandidate, Feedback, Job, MediaFile, Project, RenderJob, TimelineVersion, VideoAnalysis
+from app.models import AudioAnalysis, EditCandidate, ExtractedClip, ExtractionRun, Feedback, Job, MediaFile, Project, RenderJob, TimelineVersion, VideoAnalysis
 
 
 def iso(dt) -> str | None:  # type: ignore[no-untyped-def]
@@ -19,12 +19,16 @@ def project_out(p: Project, summary: dict | None = None) -> dict:
 def media_out(m: MediaFile, va: VideoAnalysis | None = None) -> dict:
     meta = m.meta or {}
     out = {
-        "id": m.id, "project_id": m.project_id, "kind": m.kind, "filename": m.filename, "size_bytes": m.size_bytes,
+        "id": m.id, "project_id": m.project_id, "kind": m.kind, "role": m.role or "clip", "filename": m.filename, "size_bytes": m.size_bytes,
         "status": m.status, "error": m.error, "duration": meta.get("duration"), "width": meta.get("width"),
         "height": meta.get("height"), "fps": meta.get("fps"), "codec": meta.get("codec"), "rotation": meta.get("rotation"),
-        "has_audio": meta.get("has_audio"), "has_proxy": bool(m.proxy_360_path), "has_thumb": bool(m.thumb_path),
+        "has_audio": meta.get("has_audio"), "still": bool(meta.get("still")), "has_proxy": bool(m.proxy_360_path), "has_thumb": bool(m.thumb_path),
         "has_waveform": bool(m.waveform_path), "sort_index": m.sort_index, "created_at": iso(m.created_at),
     }
+    if meta.get("extracted_from"):
+        out["extracted_from"] = meta["extracted_from"]
+    if meta.get("imported_from"):
+        out["imported_from"] = meta["imported_from"]
     if va is not None:
         out["analysis"] = {"status": va.status, "error": va.error, "summary": (va.result or {}).get("summary")}
     return out
@@ -87,3 +91,17 @@ def feedback_out(f: Feedback, username: str | None = None) -> dict:
     if username is not None:
         out["username"] = username
     return out
+
+
+def extraction_run_out(r: ExtractionRun) -> dict:
+    return {"id": r.id, "project_id": r.project_id, "source_ids": r.source_ids or [], "settings": r.settings or {},
+            "status": r.status, "progress": r.progress, "message": r.message, "error": r.error, "job_id": r.job_id,
+            "summary": r.summary or {}, "created_at": iso(r.created_at), "updated_at": iso(r.updated_at)}
+
+
+def extracted_clip_out(c: ExtractedClip) -> dict:
+    return {"id": c.id, "run_id": c.run_id, "source_media_id": c.source_media_id, "rank": c.rank, "start": c.start,
+            "end": c.end, "duration": round(c.end - c.start, 4), "auto_start": c.auto_start, "auto_end": c.auto_end,
+            "score": c.score, "scores": c.scores or {}, "tags": c.tags or [], "description": c.description,
+            "info": c.info or {}, "status": c.status, "has_thumb": bool(c.thumb_path), "export_status": c.export_status,
+            "export_media_id": c.export_media_id, "export_error": c.export_error, "created_at": iso(c.created_at)}

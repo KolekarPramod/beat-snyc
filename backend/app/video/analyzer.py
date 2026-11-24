@@ -19,6 +19,7 @@ def analyze_video(
     duration: float,
     thumbs_dir: Path | None = None,
     progress: Callable[[float], None] | None = None,
+    samples_path: Path | None = None,
 ) -> dict:
     import cv2
 
@@ -32,6 +33,10 @@ def analyze_video(
     mids = [(a + b) / 2 for a, b in scenes]
     samples = sample_metrics(proxy_path, thumb_times=mids, progress=lambda x: p(0.35 + 0.55 * x))
     segs = build_segments(scenes, samples)
+    if samples_path is not None:  # dense per-sample signals, reused by the clip extractor (no second decode)
+        from app.extract.features import save_samples
+
+        save_samples(samples_path, samples)
     # AI auto reframe: smoothed subject path per scene
     subject = build_track(samples.times, samples.subjects, scenes, float(duration))
     for seg, st in zip(segs, subject["scenes"]):

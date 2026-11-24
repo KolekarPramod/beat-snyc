@@ -6,7 +6,7 @@ import { errMsg, fmtDate } from '../services/format'
 import { toast } from '../store/toastStore'
 import { useAuth } from '../store/authStore'
 import { Empty, QR, Spinner, StatusBadge } from '../components/ui'
-import { NewProjectWizard } from '../components/NewProjectWizard'
+import { ExtractProjectDialog, NewProjectWizard } from '../components/NewProjectWizard'
 import { aspectLabel } from '../editor/reframe'
 
 function nextStep(p: Project): string {
@@ -17,7 +17,7 @@ function nextStep(p: Project): string {
 
 export function DashboardPage() {
   const [projects, setProjects] = useState<Project[] | null>(null)
-  const [wizard, setWizard] = useState(false)
+  const [wizard, setWizard] = useState<false | 'upload' | 'extract'>(false)
   const [access, setAccess] = useState<{ local: string; lan: string[] } | null>(null)
   const user = useAuth((s) => s.user)
   const nav = useNavigate()
@@ -54,7 +54,10 @@ export function DashboardPage() {
           <h1 className="text-xl font-semibold text-white">Your projects</h1>
           <p className="text-sm text-slate-400">Signed in as {user?.username}. Your projects are private to your account.</p>
         </div>
-        <button className="btn-primary" onClick={() => setWizard(true)}>+ New project</button>
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-ghost" onClick={() => setWizard('extract')} title="Import a long video and let AI pick the best short clips">✂ Extract clips from a long video</button>
+          <button className="btn-primary" onClick={() => setWizard('upload')}>+ New project</button>
+        </div>
       </div>
 
       {projects === null ? <Spinner /> : projects.length === 0 ? (
@@ -73,12 +76,17 @@ export function DashboardPage() {
                   <StatusBadge status={p.status} />
                 </div>
                 <div className="text-xs text-slate-400">
-                  {(() => { const c = (p.settings as { canvas?: [number, number] }).canvas ?? [3840, 2160]; return `${aspectLabel(c[0], c[1])} ${c[0]}×${c[1]} · ` })()}
+                  {(() => {
+                    const st = p.settings as { canvas?: [number, number]; match_source?: boolean }
+                    const c = st.canvas ?? [3840, 2160]
+                    return st.match_source && p.summary?.videos === 0 ? 'Original aspect · ' : `${aspectLabel(c[0], c[1])}${st.match_source ? ' (original)' : ''} ${c[0]}×${c[1]} · `
+                  })()}
                   {p.summary?.videos ?? 0} clips · {p.summary?.music ? 'music ✓' : 'no music'}
                   {p.summary?.bpm ? ` · ${p.summary.bpm.toFixed(1)} BPM` : ''} · updated {fmtDate(p.updated_at)}
                 </div>
                 <div className="flex gap-2">
                   <Link to={`/projects/${p.id}/${nextStep(p)}`} className="btn-primary btn-sm">Resume</Link>
+                  <Link to={`/projects/${p.id}/extract`} className="btn-ghost btn-sm" title="AI Smart Clip Extractor">✂ Extract clips</Link>
                   <button className="btn-ghost btn-sm" onClick={() => rename(p)}>Rename</button>
                   <button className="btn-ghost btn-sm ml-auto text-rose-300" onClick={() => remove(p)}>Delete</button>
                 </div>
@@ -88,7 +96,8 @@ export function DashboardPage() {
         </div>
       )}
 
-      <NewProjectWizard open={wizard} onClose={() => setWizard(false)} onCreated={(id) => { setWizard(false); nav(`/projects/${id}/upload`) }} />
+      <NewProjectWizard open={wizard === 'upload'} onClose={() => setWizard(false)} onCreated={(id) => { setWizard(false); nav(`/projects/${id}/upload`) }} />
+      <ExtractProjectDialog open={wizard === 'extract'} onClose={() => setWizard(false)} onCreated={(id) => { setWizard(false); nav(`/projects/${id}/extract`) }} />
 
       {access && access.lan.length > 0 && (
         <div className="panel flex flex-wrap items-center gap-4 p-4">

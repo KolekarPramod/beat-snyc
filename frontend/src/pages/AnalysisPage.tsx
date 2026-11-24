@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { isEditClip } from '../services/types'
 import { Link, useParams } from 'react-router-dom'
 import { api, urls } from '../services/api'
 import { errMsg, fmtTime } from '../services/format'
@@ -6,15 +7,27 @@ import { useProject } from '../store/projectStore'
 import { toast } from '../store/toastStore'
 import { BeatWaveform, EnergyGraph } from '../components/AudioViews'
 import { Empty, ProgressBar, Spinner, StatusBadge } from '../components/ui'
+import { useUploads } from '../services/uploader'
+import { AUDIO_ACCEPT, DropZone } from './UploadPage'
+import { YouTubeImport } from '../components/YouTubeImport'
 
 export function AnalysisPage() {
   const { projectId } = useParams()
-  const { media, audio, musicId, scenes, refreshScenes, refreshAudio } = useProject()
+  const { media, audio, musicId, scenes, refreshScenes, refreshAudio, refreshMedia, project, refreshProject } = useProject()
+  const uploads = useUploads()
+  const musicUpload = Object.values(uploads.items).find((i) => i.projectId === projectId && i.kind === 'audio' &&
+    ['queued', 'uploading', 'finishing'].includes(i.status))
+  const musicError = Object.values(uploads.items).find((i) => i.projectId === projectId && i.kind === 'audio' && i.status === 'error')
+  // clips switched off for auto edits ("Use in edit" unticked); kept in project.settings.excluded_clips
+  const savedOff = useMemo(() => new Set<string>(((project?.settings as { excluded_clips?: string[] } | undefined)?.excluded_clips) ?? []),
+    [project?.settings])
+  const [off, setOff] = useState<Set<string>>(savedOff)
+  useEffect(() => setOff(savedOff), [savedOff])
   const [peaks, setPeaks] = useState<number[] | null>(null)
   const [bpmInput, setBpmInput] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const music = media.find((m) => m.kind === 'audio')
-  const videos = media.filter((m) => m.kind === 'video')
+  const videos = media.filter(isEditClip)
   const res = audio?.status === 'done' ? audio.result : null
 
   useEffect(() => { void refreshScenes() }, [media.length]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -45,6 +58,35 @@ export function AnalysisPage() {
   }
 
   const doneCount = videos.filter((v) => v.analysis?.status === 'done').length
+  const used = videos.filter((v) => !off.has(v.id))
+  const usedDone = used.filter((v) => v.analysis?.status === 'done').length
+
+  async function saveOff(next: Set<string>) {
+    if (!projectId) return
+    const prev = off
+    setOff(next)
+    try {
+      // keep only ids of this project's clips (deleted clips drop out)
+      await api.updateProject(projectId, { settings: { excluded_clips: videos.map((v) => v.id).filter((id) => next.has(id)) } })
+      void refreshProject()
+    } catch (e) {
+      setOff(prev)
+      toast.err(errMsg(e))
+    }
+  }
+
+  function toggleClip(id: string, use: boolean) {
+    const next = new Set(off)
+    if (use) next.delete(id)
+    else next.add(id)
+    void saveOff(next)
+  }
+
+  function addMusic(files: File[]) {
+    if (!projectId || !files.length) return
+    if (files.length > 1) toast.info('Only one music track per project – using the first file')
+    uploads.add(projectId, files.slice(0, 1), 'audio', () => { void refreshMedia(); void refreshAudio() })
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
@@ -64,7 +106,19 @@ export function AnalysisPage() {
             </div>
           )}
         </div>
-        {!music ? <Empty title="Upload a music track first" /> : audio?.status !== 'done' ? (
+        {musicUpload ? (
+          <div className="space-y-1 text-sm text-slate-300">
+            <div>{musicUpload.status === 'finishing' ? `Checking ${musicUpload.file.name}…` : `Uploading ${musicUpload.file.name}…`}</div>
+            <ProgressBar value={musicUpload.progress} />
+          </div>
+        ) : !music ? (
+          <>
+          {musicError && <div className="mb-2 text-xs text-rose-300">Upload of {musicError.file.name} failed: {musicError.error}</div>}
+          <DropZone label="Add the music track – drop it here or click to browse"
+            hint="The edit is cut to this song's beats · MP3, WAV, M4A, FLAC…" accept={AUDIO_ACCEPT} multiple={false} onFiles={addMusic} />
+          {projectId && <div className="mt-3"><YouTubeImport projectId={projectId} /></div>}
+          </>
+        ) : audio?.status !== 'done' ? (
           <div className="flex items-center gap-2 text-sm text-slate-300">
             {audio?.status === 'failed' ? <span className="text-rose-300">Analysis failed: {audio.error}</span> : <><Spinner /> Analyzing tempo, beats, energy and sections…</>}
           </div>
@@ -84,8 +138,18 @@ export function AnalysisPage() {
               <button className="btn-ghost" onClick={() => setBpm(Math.round(res!.bpm / 2 * 10) / 10)} disabled={res!.bpm / 2 < 40}>½ tempo</button>
               <button className="btn-ghost" onClick={() => setBpm(Math.round(res!.bpm * 2 * 10) / 10)} disabled={res!.bpm * 2 > 240}>2× tempo</button>
               {res!.bpm_override && <button className="btn-ghost" onClick={() => setBpm(null)}>Back to auto-detect</button>}
+              <label className="btn-ghost cursor-pointer">
+                Replace music…
+                <input type="file" hidden accept={AUDIO_ACCEPT} onChange={(e) => { addMusic(Array.from(e.target.files || [])); e.target.value = '' }} />
+              </label>
               <span className="text-xs text-slate-500">Use this if the beat markers are off (e.g. detected at half/double speed).</span>
             </div>
+            {projectId && (
+              <details className="text-sm text-slate-300">
+                <summary className="cursor-pointer text-xs text-slate-400 hover:text-slate-200">Replace with a song from YouTube…</summary>
+                <div className="mt-2"><YouTubeImport projectId={projectId} compact /></div>
+              </details>
+            )}
           </>
         )}
       </section>
@@ -94,11 +158,12 @@ export function AnalysisPage() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-white">Video clips</h2>
-            <div className="text-xs text-slate-400">{doneCount}/{videos.length} analyzed · scenes, motion, sharpness and exposure</div>
+            <div className="text-xs text-slate-400">{doneCount}/{videos.length} analyzed · <span className="text-slate-200">{used.length} of {videos.length} used in the edit</span> · scenes, motion, sharpness and exposure</div>
           </div>
           <div className="flex gap-2">
             <button className="btn-ghost" onClick={reanalyze}>Analyze missing</button>
-            <Link to="../compare" className={`btn-primary ${doneCount && res ? '' : 'pointer-events-none opacity-40'}`}>Generate edits →</Link>
+            <Link to="../compare" className={`btn-primary ${usedDone && res ? '' : 'pointer-events-none opacity-40'}`}
+              title={!res ? 'Add a music track first' : !usedDone ? 'Tick “Use in edit” for at least one analyzed clip' : undefined}>Generate edits →</Link>
           </div>
         </div>
         {videos.length === 0 ? <Empty title="No clips uploaded" /> : (
@@ -108,13 +173,20 @@ export function AnalysisPage() {
                 <tr className="border-b border-ink-700">
                   <th className="py-2 pr-2">Clip</th><th>Duration</th><th>Resolution</th><th>FPS</th><th>Scenes</th><th className="w-32">Motion</th>
                   <th className="w-32">Quality</th><th>Flags</th><th>Status</th>
+                  <th className="whitespace-nowrap pl-2">
+                    <label className="flex items-center gap-1.5" title="Use every clip / none in the beat-synced edit">
+                      <input type="checkbox" checked={used.length === videos.length} ref={(el) => { if (el) el.indeterminate = used.length > 0 && used.length < videos.length }}
+                        onChange={(e) => void saveOff(e.target.checked ? new Set() : new Set(videos.map((v) => v.id)))} />
+                      Use in edit
+                    </label>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {videos.map((m) => {
                   const s = m.analysis?.summary
                   return [
-                    <tr key={m.id} className="cursor-pointer border-b border-ink-800 hover:bg-ink-800/50" onClick={() => setOpen(open === m.id ? null : m.id)}>
+                    <tr key={m.id} className={`cursor-pointer border-b border-ink-800 hover:bg-ink-800/50 ${off.has(m.id) ? 'opacity-45' : ''}`} onClick={() => setOpen(open === m.id ? null : m.id)}>
                       <td className="py-1.5 pr-2">
                         <div className="flex items-center gap-2">
                           {m.has_thumb && <img src={urls.thumb(m.id)} className="h-8 w-12 rounded object-cover" alt="" loading="lazy" />}
@@ -129,9 +201,16 @@ export function AnalysisPage() {
                       <td>{s ? <ProgressBar value={s.quality_mean} tone="green" /> : '–'}</td>
                       <td className="text-slate-400">{s ? Object.entries(s.flags).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(', ') || '—' : '–'}</td>
                       <td><StatusBadge status={m.analysis?.status === 'done' ? 'analyzed' : m.status} /></td>
+                      <td className="pl-2" onClick={(e) => e.stopPropagation()}>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
+                          <input type="checkbox" checked={!off.has(m.id)} onChange={(e) => toggleClip(m.id, e.target.checked)}
+                            aria-label={`Use ${m.filename} in the edit`} />
+                          {off.has(m.id) ? 'off' : 'use'}
+                        </label>
+                      </td>
                     </tr>,
                     open === m.id ? (
-                      <tr key={`${m.id}-scenes`}><td colSpan={9} className="bg-ink-900 p-2">
+                      <tr key={`${m.id}-scenes`}><td colSpan={10} className="bg-ink-900 p-2">
                         <div className="flex gap-2 overflow-x-auto">
                           {(scenes[m.id] || []).map((sc) => (
                             <div key={sc.index} className="w-40 shrink-0 rounded bg-black/40 p-1">

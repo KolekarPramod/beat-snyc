@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from app.core.ffmpeg import FFmpegError, ffprobe_json
+from app.video.still import IMAGE_EXTS, MAX_PIXELS, MIN_SIDE, is_image_probe
 
 VIDEO_CODECS = {
     "h264", "hevc", "vp8", "vp9", "av1", "mpeg4", "mpeg2video", "mpeg1video", "prores", "mjpeg", "dnxhd", "theora", "wmv3", "vc1", "h263",
@@ -14,9 +15,11 @@ AUDIO_CODECS = {
     "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_s16be", "pcm_u8",
 }
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".mpeg", ".mpg", ".wmv", ".ts"}
+CLIP_EXTS = VIDEO_EXTS | IMAGE_EXTS  # a "video" upload may also be a photo (becomes a still clip)
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".mpeg", ".mpga", ".mp2", ".wma", ".aif", ".aiff"}
 
 MAX_VIDEO_DURATION = 30 * 60
+MAX_SOURCE_DURATION = 4 * 3600  # long source videos imported for the clip extractor
 MAX_AUDIO_DURATION = 20 * 60
 
 
@@ -40,6 +43,7 @@ class MediaInfo:
     channels: int = 0
     bit_rate: int = 0
     format_name: str = ""
+    creation_time: str = ""  # recording timestamp from container/stream tags (duplicate detection)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -71,11 +75,12 @@ def _rotation(stream: dict) -> int:
     return rot % 360
 
 
-def probe_media(path: str | Path, expect: str) -> MediaInfo:
+def probe_media(path: str | Path, expect: str, max_duration: float = MAX_VIDEO_DURATION) -> MediaInfo:
     """Probe and validate a media file. ``expect`` is ``"video"`` or ``"audio"``.
 
     The decision is made from the actual streams, not the extension
-    (e.g. an MP3 named ``.mpeg`` is accepted as music).
+    (e.g. an MP3 named ``.mpeg`` is accepted as music). For ``"video"`` a still image is
+    accepted too and returned with ``kind="image"`` (see ``app.video.still``).
     """
     try:
         data = ffprobe_json(path)
@@ -95,14 +100,22 @@ def probe_media(path: str | Path, expect: str) -> MediaInfo:
             raise MediaValidationError("File has no video stream")
         v = vids[0]
         codec = v.get("codec_name", "")
+        if is_image_probe(fmt, v):
+            w, h = int(v.get("width") or 0), int(v.get("height") or 0)
+            if w < MIN_SIDE or h < MIN_SIDE:
+                raise MediaValidationError("Photo is too small")
+            if w * h > MAX_PIXELS:
+                raise MediaValidationError("Photo is too large (over 100 megapixels)")
+            return MediaInfo(kind="image", duration=0.0, width=w, height=h, codec=codec, pix_fmt=v.get("pix_fmt", ""),
+                             format_name=fmt.get("format_name", ""))
         if codec not in VIDEO_CODECS:
             raise MediaValidationError(f"Unsupported video codec: {codec or 'unknown'}")
         if duration <= 0:
             duration = float(v.get("duration") or 0.0)
         if duration <= 0.2:
             raise MediaValidationError("Video is empty or too short (< 0.2 s)")
-        if duration > MAX_VIDEO_DURATION:
-            raise MediaValidationError("Video clip longer than 30 minutes")
+        if duration > max_duration:
+            raise MediaValidationError(f"Video longer than {max_duration / 60:.0f} minutes")
         rot = _rotation(v)
         w, h = int(v.get("width") or 0), int(v.get("height") or 0)
         if w <= 0 or h <= 0:
@@ -118,6 +131,7 @@ def probe_media(path: str | Path, expect: str) -> MediaInfo:
             pix_fmt=v.get("pix_fmt", ""), rotation=rot, has_audio=bool(auds), audio_codec=a.get("codec_name", ""),
             sample_rate=int(a.get("sample_rate") or 0), channels=int(a.get("channels") or 0),
             bit_rate=int(fmt.get("bit_rate") or 0), format_name=fmt.get("format_name", ""),
+            creation_time=str((fmt.get("tags") or {}).get("creation_time") or (v.get("tags") or {}).get("creation_time") or "")[:40],
         )
 
     if expect == "audio":

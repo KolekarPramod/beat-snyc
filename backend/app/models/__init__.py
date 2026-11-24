@@ -1,6 +1,8 @@
 from app.models.entities import (  # noqa: F401
     AudioAnalysis,
     EditCandidate,
+    ExtractedClip,
+    ExtractionRun,
     Feedback,
     Job,
     JobEvent,

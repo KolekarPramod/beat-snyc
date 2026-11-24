@@ -20,6 +20,9 @@ os.environ["BS_DATABASE_URL"] = f"sqlite:///{_TMP / 'storage' / 'db' / 'test.db'
 os.environ["BS_TEST_HANDLERS"] = "1"
 os.environ["BS_MIN_FREE_DISK_GB"] = "1"
 os.environ["BS_FRONTEND_DIST"] = str(_TMP / "nodist")
+# server-side copy folders ("Save all" of the clip extractor, downloaded exports) never point into the repo in tests
+os.environ["BS_EXTRACT_SAVE_DIR"] = str(_TMP / "saved_clips")
+os.environ["BS_RESULT_DIR"] = str(_TMP / "result")
 os.environ.setdefault("BS_LOG_LEVEL", "WARNING")
 
 BACKEND = Path(__file__).resolve().parents[1]

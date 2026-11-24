@@ -1,5 +1,6 @@
 import type {
-  AiOptions, AudioAnalysis, Candidate, FeedbackItem, FitMode, FormatCatalog, Insights, Job, MediaItem, Preset, Project, Ratings, Render,
+  ExtractClip, ExtractRun, ExtractSettings, ExtractState,
+  AiOptions, AudioAnalysis, EditOptions, EditPlan, Candidate, FeedbackItem, FitMode, FormatCatalog, Insights, Job, MediaItem, Preset, Project, Ratings, Render,
   SubjectTrack, TimelineDoc, UploadSession, User, Version,
 } from './types'
 
@@ -80,14 +81,14 @@ export const api = {
   // projects
   projects: () => get<{ projects: Project[] }>('/api/projects'),
   formats: () => get<FormatCatalog>('/api/formats'),
-  createProject: (name: string, format: { aspect?: string; resolution?: string; fps?: number; fit?: FitMode; ai?: AiOptions } = {}) =>
+  createProject: (name: string, format: { aspect?: string; resolution?: string; fps?: number; fit?: FitMode; ai?: AiOptions; edit?: EditOptions } = {}) =>
     post<{ project: Project }>('/api/projects', { name, ...format }),
   project: (id: string) => get<{ project: Project }>(`/api/projects/${id}`),
   updateProject: (id: string, b: { name?: string; settings?: Record<string, unknown> }) => patch<{ project: Project }>(`/api/projects/${id}`, b),
   deleteProject: (id: string) => del(`/api/projects/${id}`),
 
   // uploads
-  initUpload: (pid: string, b: { filename: string; size: number; kind: string; client_key: string }) =>
+  initUpload: (pid: string, b: { filename: string; size: number; kind: string; client_key: string; role?: string }) =>
     post<{ upload: UploadSession }>(`/api/projects/${pid}/uploads`, b),
   putChunk: (uid: string, n: number, blob: Blob, signal?: AbortSignal) =>
     request<{ received: number; total_chunks: number }>('PUT', `/api/uploads/${uid}/chunks/${n}`, undefined, { raw: blob, signal }),
@@ -106,10 +107,17 @@ export const api = {
 
   // editing
   presets: () => get<{ presets: Preset[] }>('/api/presets'),
-  generate: (pid: string, b: { preset: string; fps?: number; preserve_locked: boolean; preserve_edited: boolean; params?: Record<string, unknown>; ai?: AiOptions }) =>
+  generate: (pid: string, b: { preset: string; fps?: number; preserve_locked: boolean; preserve_edited: boolean; params?: Record<string, unknown>; ai?: AiOptions; edit?: EditOptions }) =>
     post<{ job: Job }>(`/api/projects/${pid}/timeline/generate`, b),
-  generateCandidates: (pid: string, b: { fps?: number; preserve_locked: boolean; preserve_edited: boolean; ai?: AiOptions }) =>
+  generateCandidates: (pid: string, b: { fps?: number; preserve_locked: boolean; preserve_edited: boolean; ai?: AiOptions; edit?: EditOptions }) =>
     post<{ job: Job }>(`/api/projects/${pid}/candidates/generate`, b),
+  editPlan: (pid: string, o?: Partial<EditOptions>) => {
+    const q = new URLSearchParams()
+    if (o?.duration_mode) q.set('duration_mode', o.duration_mode)
+    if (o?.dedupe !== undefined) q.set('dedupe', String(o.dedupe))
+    const qs = q.toString()
+    return get<{ ready: boolean; message: string; edit: EditOptions; plan: EditPlan | null }>(`/api/projects/${pid}/edit/plan${qs ? `?${qs}` : ''}`)
+  },
 
   // AI editing + auto reframe
   insights: (pid: string) => get<{ insights: Insights; settings: { ai: AiOptions; excluded_scenes: string[] } }>(`/api/projects/${pid}/ai/insights`),
@@ -134,6 +142,7 @@ export const api = {
   createRender: (pid: string, b: Record<string, unknown>) => post<{ render: Render }>(`/api/projects/${pid}/renders`, b),
   cancelRender: (rid: string) => post<{ render: Render }>(`/api/renders/${rid}/cancel`),
   deleteRender: (rid: string) => del(`/api/renders/${rid}`),
+  saveRender: (rid: string) => post<{ saved_as: string; folder: string; already: boolean; render: Render }>(`/api/renders/${rid}/save`),
 
   // jobs + feedback
   jobs: (pid: string, active = false) => get<{ jobs: Job[] }>(`/api/projects/${pid}/jobs${active ? '?active=true' : ''}`),
@@ -142,6 +151,22 @@ export const api = {
   feedback: (pid: string) => get<{ feedback: FeedbackItem[] }>(`/api/projects/${pid}/feedback`),
   sendFeedback: (pid: string, b: Ratings & { comment: string; candidate_id?: string | null; timeline_version_id?: string | null }) =>
     post<{ feedback: FeedbackItem }>(`/api/projects/${pid}/feedback`, b),
+
+  // AI Smart Clip Extractor
+  extractState: (pid: string) => get<ExtractState>(`/api/projects/${pid}/extract`),
+  startExtract: (pid: string, b: ExtractSettings & { source_ids: string[] }) =>
+    post<{ run: ExtractRun; job: Job }>(`/api/projects/${pid}/extract/runs`, b),
+  cancelExtract: (rid: string) => post<{ run: ExtractRun }>(`/api/extract/runs/${rid}/cancel`),
+  updateClip: (cid: string, b: { status?: ExtractClip['status']; start?: number; end?: number; reset?: boolean }) =>
+    patch<{ clip: ExtractClip }>(`/api/extract/clips/${cid}`, b),
+  bulkClipStatus: (pid: string, clip_ids: string[], status: ExtractClip['status']) =>
+    post<{ updated: number }>(`/api/projects/${pid}/extract/clips/status`, { clip_ids, status }),
+  deleteClip: (cid: string) => del(`/api/extract/clips/${cid}`),
+  youtubeInfo: () => get<{ available: boolean; max_minutes: number }>('/api/music/youtube'),
+  importYouTube: (pid: string, url: string) => post<{ job: Job; video_id: string }>(`/api/projects/${pid}/music/youtube`, { url }),
+  saveAllClips: (pid: string, clip_ids?: string[]) =>
+    post<{ job: Job; queued: number; to_export: number; folder: string }>(`/api/projects/${pid}/extract/save-all`, clip_ids ? { clip_ids } : {}),
+  exportClips: (pid: string, clip_ids: string[]) => post<{ job: Job; queued: number }>(`/api/projects/${pid}/extract/export`, { clip_ids }),
 
   // admin
   adminUsers: () => get<{ users: User[] }>('/api/admin/users'),
@@ -193,6 +218,8 @@ export const urls = {
   sceneThumb: (mid: string, n: number) => `/api/media/${mid}/scenes/${n}/thumb`,
   audio: (mid: string) => `/api/media/${mid}/audio`,
   projectThumb: (pid: string, v?: string) => `/api/projects/${pid}/thumb${v ? `?v=${encodeURIComponent(v)}` : ''}`,
+  clipThumb: (cid: string) => `/api/extract/clips/${cid}/thumb`,
+  clipDownload: (cid: string) => `/api/extract/clips/${cid}/download`,
   renderFile: (rid: string) => `/api/renders/${rid}/file`,
   renderDownload: (rid: string) => `/api/renders/${rid}/download`,
   feedbackCsv: '/api/admin/feedback.csv',

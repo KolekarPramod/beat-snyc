@@ -132,13 +132,20 @@ def source_audio_command(path: Path | None, src_in: float, speed: float, seconds
 
 
 def mux_command(video_list: Path, music: Path | None, source_audio: Path | None, out: Path, *, duration: float,
-                music_offset: float, gain: float, mix: float, outro_fade: float) -> list[str]:
+                music_offset: float, gain: float, mix: float, outro_fade: float, loop: bool = False) -> list[str]:
+    """``loop``: repeat the whole song under a longer edit; ``music_offset`` then only skips the
+    start of the first pass (timeline t plays song position (t + offset) mod song length)."""
     args = ["-f", "concat", "-safe", "0", "-i", str(video_list)]
     filters = []
     n = 1
     music_idx = src_idx = None
+    music_pre = ""
     if music is not None:
-        if music_offset > 0:
+        if loop:
+            args += ["-stream_loop", "-1"]
+            if music_offset > 0:
+                music_pre = f"atrim=start={music_offset:.6f},asetpts=PTS-STARTPTS,"
+        elif music_offset > 0:
             args += ["-ss", f"{music_offset:.6f}"]
         args += ["-i", str(music)]
         music_idx = n
@@ -149,11 +156,11 @@ def mux_command(video_list: Path, music: Path | None, source_audio: Path | None,
         n += 1
     fade = f",afade=t=out:st={max(0.0, duration - outro_fade):.6f}:d={outro_fade:.6f}" if outro_fade > 0 else ""
     if music_idx is not None and src_idx is not None:
-        filters.append(f"[{music_idx}:a]aresample=48000,volume={gain * (1 - mix):.4f},apad[m]")
+        filters.append(f"[{music_idx}:a]{music_pre}aresample=48000,volume={gain * (1 - mix):.4f},apad[m]")
         filters.append(f"[{src_idx}:a]aresample=48000,volume={mix:.4f},apad[s]")
         filters.append(f"[m][s]amix=inputs=2:duration=first:dropout_transition=0,volume=2,atrim=0:{duration:.6f}{fade}[aout]")
     elif music_idx is not None:
-        filters.append(f"[{music_idx}:a]aresample=48000,volume={gain:.4f},apad,atrim=0:{duration:.6f}{fade}[aout]")
+        filters.append(f"[{music_idx}:a]{music_pre}aresample=48000,volume={gain:.4f},apad,atrim=0:{duration:.6f}{fade}[aout]")
     elif src_idx is not None:
         filters.append(f"[{src_idx}:a]aresample=48000,apad,atrim=0:{duration:.6f}{fade}[aout]")
     if filters:

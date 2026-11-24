@@ -17,7 +17,7 @@ from app.jobs import queue
 from app.models import AudioAnalysis, MediaFile, Project, UploadSession, User
 from app.models.base import new_id, utcnow
 from app.services import storage
-from app.video.probe import AUDIO_EXTS, VIDEO_EXTS
+from app.video.probe import AUDIO_EXTS, CLIP_EXTS, VIDEO_EXTS
 
 
 class UploadError(ValueError):
@@ -45,39 +45,51 @@ def pending_upload_bytes(db: Session, user: User) -> int:
 
 
 def init_upload(db: Session, user: User, project: Project, *, filename: str, size: int, kind: str, client_key: str = "",
-                disk_used: int = 0) -> UploadSession:
+                disk_used: int = 0, role: str = "clip") -> UploadSession:
     s = get_settings()
     filename = os.path.basename(filename or "").strip()[:200] or "upload"
     ext = storage.safe_ext(filename)
-    if kind == "video" and ext not in VIDEO_EXTS:
-        raise UploadError(f"Unsupported video file type '{ext}'. Allowed: {', '.join(sorted(VIDEO_EXTS))}")
+    if role not in ("clip", "source"):
+        raise UploadError("role must be 'clip' or 'source'")
+    if role == "source" and (kind != "video" or ext not in VIDEO_EXTS):
+        raise UploadError(f"Clip extractor sources must be videos. Allowed: {', '.join(sorted(VIDEO_EXTS))}")
+    if kind == "video" and ext not in CLIP_EXTS:
+        raise UploadError(f"Unsupported video/photo file type '{ext}'. Allowed: {', '.join(sorted(CLIP_EXTS))}")
     if kind == "audio" and ext not in AUDIO_EXTS:
         raise UploadError(f"Unsupported music file type '{ext}'. Allowed: {', '.join(sorted(AUDIO_EXTS))}")
     if kind not in ("video", "audio"):
         raise UploadError("kind must be 'video' or 'audio'")
     if size <= 0:
         raise UploadError("File is empty")
-    if size > s.max_upload_bytes:
-        raise UploadError(f"File exceeds the {s.max_upload_bytes / 1024**3:.1f} GB limit", 413)
+    limit = s.max_source_upload_bytes if role == "source" else s.max_upload_bytes
+    if size > limit:
+        raise UploadError(f"File exceeds the {limit / 1024**3:.1f} GB limit", 413)
     if client_key:
         existing = db.scalars(select(UploadSession).where(
             UploadSession.user_id == user.id, UploadSession.project_id == project.id, UploadSession.client_key == client_key[:512],
-            UploadSession.status == "active", UploadSession.size_bytes == size)).first()
+            UploadSession.status == "active", UploadSession.size_bytes == size, UploadSession.role == role)).first()
         if existing:
             existing.expires_at = utcnow() + timedelta(hours=s.upload_expiry_hours)
             return existing
     if kind == "video":
-        n = db.scalar(select(func.count()).select_from(MediaFile).where(MediaFile.project_id == project.id, MediaFile.kind == "video")) or 0
+        cap = s.max_sources_per_project if role == "source" else s.max_clips_per_project
+        if role == "source":
+            n = db.scalar(select(func.count()).select_from(MediaFile).where(
+                MediaFile.project_id == project.id, MediaFile.kind == "video", MediaFile.role == role)) or 0
+        else:  # clips exported by the extractor do not use up the upload allowance
+            from app.services.projects import clip_count
+            n = clip_count(db, project.id, extracted=False)
         pending = db.scalar(select(func.count()).select_from(UploadSession).where(
-            UploadSession.project_id == project.id, UploadSession.kind == "video", UploadSession.status == "active")) or 0
-        if n + pending >= s.max_clips_per_project:
-            raise UploadError(f"A project can hold at most {s.max_clips_per_project} clips")
+            UploadSession.project_id == project.id, UploadSession.kind == "video", UploadSession.role == role,
+            UploadSession.status == "active")) or 0
+        if n + pending >= cap:
+            raise UploadError(f"A project can hold at most {cap} {'source videos' if role == 'source' else 'clips'}")
     if disk_used + pending_upload_bytes(db, user) + size > user.storage_quota_bytes:
         raise UploadError("Storage quota exceeded – delete old projects or ask the admin for more space", 413)
     chunk = s.chunk_size
     up = UploadSession(
         id=new_id(), user_id=user.id, project_id=project.id, kind=kind, filename=filename, size_bytes=size, chunk_size=chunk,
-        total_chunks=max(1, math.ceil(size / chunk)), received=[], client_key=client_key[:512], status="active",
+        total_chunks=max(1, math.ceil(size / chunk)), received=[], client_key=client_key[:512], status="active", role=role,
         expires_at=utcnow() + timedelta(hours=s.upload_expiry_hours),
     )
     db.add(up)
@@ -173,26 +185,37 @@ def assemble(plan: CompletionPlan) -> int:
     return total
 
 
+def remove_music(db: Session, project: Project, keep_id: str | None = None) -> list[Path]:
+    """One music track per project: delete the current one(s). Returns folders to delete after commit."""
+    out = []
+    for old in db.scalars(select(MediaFile).where(MediaFile.project_id == project.id, MediaFile.kind == "audio")).all():
+        if old.id == keep_id:
+            continue
+        db.query(AudioAnalysis).filter(AudioAnalysis.media_id == old.id).delete()
+        out.append(storage.media_dir(old.user_id, old.project_id, old.id))
+        db.delete(old)
+    return out
+
+
 def finish_complete(db: Session, up: UploadSession, plan: CompletionPlan, total: int) -> tuple[MediaFile, list[Path]]:
     """Register the media + enqueue processing. Returns paths to delete after commit."""
     project = db.get(Project, up.project_id)
     assert project is not None
     to_remove = [storage.upload_dir(up.id)]
     if up.kind == "audio":
-        # one music track per project: replace previous
-        for old in db.scalars(select(MediaFile).where(MediaFile.project_id == project.id, MediaFile.kind == "audio")).all():
-            db.query(AudioAnalysis).filter(AudioAnalysis.media_id == old.id).delete()
-            to_remove.append(storage.media_dir(old.user_id, old.project_id, old.id))
-            db.delete(old)
+        to_remove += remove_music(db, project)
     sort_index = db.scalar(select(func.coalesce(func.max(MediaFile.sort_index), 0)).where(MediaFile.project_id == project.id)) or 0
-    media = MediaFile(id=plan.media_id, user_id=up.user_id, project_id=up.project_id, kind=up.kind, filename=up.filename,
-                      size_bytes=total, original_path=str(plan.dest), status="uploaded", meta={}, sort_index=sort_index + 1)
+    media = MediaFile(id=plan.media_id, user_id=up.user_id, project_id=up.project_id, kind=up.kind, role=up.role or "clip",
+                      filename=up.filename, size_bytes=total, original_path=str(plan.dest), status="uploaded", meta={}, sort_index=sort_index + 1)
     db.add(media)
     up.status = "complete"
     up.media_id = plan.media_id
     db.flush()
     queue.enqueue(db, queue="media", kind="media.process", user_id=up.user_id, project_id=up.project_id,
                   payload={"media_id": plan.media_id}, ref_id=plan.media_id, priority=50 if up.kind == "audio" else 100)
+    if up.kind == "audio":
+        from app.services.timelines import switch_music
+        switch_music(db, project, plan.media_id)
     queue.add_event(db, up.user_id, up.project_id, {"type": "media", "media_id": plan.media_id, "status": "uploaded"})
     return media, to_remove
 

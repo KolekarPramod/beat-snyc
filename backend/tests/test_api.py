@@ -163,7 +163,8 @@ def test_other_user_gets_404_everywhere(app, pipeline):
             ("put", f"/api/projects/{pid}/timeline", {"document": {}, "base_revision": 0}),
             ("post", f"/api/projects/{pid}/timeline/ops", {"ops": [], "base_revision": 0}),
             ("post", f"/api/projects/{pid}/timeline/versions/1/restore", None), ("post", f"/api/projects/{pid}/renders", {}),
-            ("post", f"/api/renders/{rid}/cancel", None), ("delete", f"/api/renders/{rid}", None),
+            ("post", f"/api/renders/{rid}/cancel", None), ("post", f"/api/renders/{rid}/save", None),
+            ("delete", f"/api/renders/{rid}", None),
             ("post", f"/api/jobs/{job}/retry", None), ("post", f"/api/jobs/{job}/cancel", None),
             ("post", f"/api/projects/{pid}/feedback", {"auto_quality": 1, "beat_sync": 1, "clip_selection": 1, "transitions": 1, "overall": 1}),
         ]

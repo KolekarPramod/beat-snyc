@@ -136,6 +136,11 @@ def validate_document(doc: Any, media_durations: dict[str, float], music_ids: se
     mix = float(audio.get("source_audio_mix", 0.0) or 0.0)
     if not 0 <= mix <= 1:
         raise TimelineValidationError("source_audio_mix must be within 0–1")
+    if "loop" in audio:
+        if audio["loop"]:
+            audio["loop"] = True  # music repeats under an edit longer than the song
+        else:
+            audio.pop("loop")
     of = float(doc.get("outro_fade", 0.0) or 0.0)
     if not 0 <= of <= 10:
         raise TimelineValidationError("outro_fade must be within 0–10 s")

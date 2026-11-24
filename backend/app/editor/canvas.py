@@ -33,6 +33,8 @@ TIERS: dict[str, tuple[int, int]] = {
 TIER_LABELS = {"720p": "HD 720p", "1080p": "Full HD 1080p", "1440p": "QHD 1440p", "2160p": "4K UHD 2160p"}
 FPS_ALLOWED = (24, 25, 30, 50, 60)
 DEFAULT_ASPECT = "16:9"
+# "original": the canvas follows the footage's own aspect ratio (resolved from the clips, see footage_ratio)
+ORIGINAL = "original"
 DEFAULT_TIER = "2160p"
 DEFAULT_CANVAS = (3840, 2160)
 
@@ -75,6 +77,28 @@ def dims_for(aspect: str, tier: str) -> tuple[int, int]:
         raise CanvasError(f"Unknown aspect ratio '{aspect}'. Choose one of: {', '.join(ASPECTS)}")
     a, b = ASPECTS[aspect]
     return dims_for_ratio(a / b, tier)
+
+
+def footage_ratio(sizes: list[tuple[int, int, float]]) -> float | None:
+    """Dominant aspect ratio of the footage: (upright width, height, weight e.g. duration) per clip.
+
+    Clips are grouped by aspect (preset names within 1 %, else w/h to 2 decimals); the group
+    with the largest total weight wins. The result is clamped to the canvas limits (1:3 – 3:1).
+    """
+    groups: dict[str, list[float]] = {}
+    for w, h, weight in sizes:
+        if w <= 0 or h <= 0:
+            continue
+        r = w / h
+        name = aspect_of(w, h)
+        key = name if name != "custom" else f"{r:.2f}"
+        g = groups.setdefault(key, [0.0, 0.0, r if name == "custom" else ASPECTS[name][0] / ASPECTS[name][1]])
+        g[0] += max(0.1, float(weight))
+        g[1] += 1
+    if not groups:
+        return None
+    _, _, ratio = max(groups.values(), key=lambda g: (g[0], g[1]))
+    return min(MAX_RATIO, max(1 / MAX_RATIO, ratio))
 
 
 def aspect_of(w: int, h: int) -> str:
@@ -147,23 +171,32 @@ def resolve_format(settings: dict | None) -> dict:
         w, h = DEFAULT_CANVAS
     fit = s.get("fit") if s.get("fit") in ("blur", "pad", "crop", "smart") else None
     return {"canvas": [w, h], "aspect": aspect_of(w, h), "resolution": s.get("resolution") or tier_of(w, h), "fps": fps,
-            "fit": fit, "explicit": bool(s.get("canvas"))}
+            "fit": fit, "explicit": bool(s.get("canvas")), "match_source": bool(s.get("match_source"))}
 
 
 def build_format(aspect: str | None, resolution: str | None, fps: int | None, fit: str | None,
-                 canvas: list[int] | None = None) -> dict:
-    """Validate a requested format (aspect+tier or an explicit canvas) into project settings."""
+                 canvas: list[int] | None = None, source_ratio: float | None = None) -> dict:
+    """Validate a requested format (aspect+tier or an explicit canvas) into project settings.
+
+    ``aspect == "original"`` keeps the footage's aspect ratio: the canvas is sized from
+    ``source_ratio`` (see footage_ratio) or, before any clip is known, a 16:9 placeholder that is
+    replaced once the clips are in (``match_source`` stays set until another aspect is chosen).
+    """
     if fps is not None and fps not in FPS_ALLOWED:
         raise CanvasError(f"fps must be one of {', '.join(map(str, FPS_ALLOWED))}")
     if fit is not None and fit not in ("blur", "pad", "crop", "smart"):
         raise CanvasError("fit must be smart, blur, pad or crop")
+    match = aspect == ORIGINAL and canvas is None
     if canvas is not None:
         w, h = validate_canvas(canvas)
         tier = resolution if resolution in TIERS else tier_of(w, h)
+    elif match:
+        tier = resolution or DEFAULT_TIER
+        w, h = dims_for_ratio(source_ratio, tier) if source_ratio else dims_for(DEFAULT_ASPECT, tier)
     else:
         tier = resolution or DEFAULT_TIER
         w, h = dims_for(aspect or DEFAULT_ASPECT, tier)
-    out: dict = {"canvas": [w, h], "aspect": aspect_of(w, h), "resolution": tier}
+    out: dict = {"canvas": [w, h], "aspect": aspect_of(w, h), "resolution": tier, "match_source": match}
     if fps is not None:
         out["fps"] = fps
     if fit is not None:
@@ -174,8 +207,9 @@ def build_format(aspect: str | None, resolution: str | None, fps: int | None, fi
 def catalog() -> dict:
     """Everything the New Project wizard needs (one source of truth for dimensions)."""
     return {
-        "aspects": [{"id": k, "ratio": list(v), "label": ASPECT_LABELS[k],
-                     "dims": {t: list(dims_for(k, t)) for t in TIERS}} for k, v in ASPECTS.items()],
+        "aspects": [{"id": ORIGINAL, "ratio": None, "label": "Keep the original shape of your footage", "dims": {}}]
+        + [{"id": k, "ratio": list(v), "label": ASPECT_LABELS[k],
+            "dims": {t: list(dims_for(k, t)) for t in TIERS}} for k, v in ASPECTS.items()],
         "resolutions": [{"id": t, "label": TIER_LABELS[t]} for t in TIERS],
         "fps": list(FPS_ALLOWED),
         "fits": [

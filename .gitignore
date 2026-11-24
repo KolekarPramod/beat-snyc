@@ -86,3 +86,18 @@ beatsync/
 Thumbs.db
 .idea/
 *.swp
+
+# --- Local media / outputs (never commit) -----------------------------------
+data/
+result/
+*.MOV
+*.MP4
+*.JPG
+*.JPEG
+*.PNG
+*.HEIC
+
+# --- Models / caches -----------------------------------------------------------
+*.onnx
+*.npz
+*.part
